@@ -1,0 +1,19 @@
+﻿#define VARIO_DISPLAY_TYPE 2
+#include "config.h"
+
+static_assert(DISPLAY_ILI9341 == 1, "ILI9341 must use display type 1");
+static_assert(DISPLAY_ST7565R_SPI == 2, "ST7565R SPI must use display type 2");
+static_assert(VARIO_DISPLAY_TYPE == DISPLAY_ST7565R_SPI,
+              "ST7565R SPI display selection must compile");
+static_assert(Pins::DISPLAY_CS == 10, "ST7565R CS must use GPIO 10");
+static_assert(Pins::DISPLAY_DC == 11, "ST7565R DC/RS must use GPIO 11");
+static_assert(Pins::DISPLAY_RST == 12, "ST7565R RES must use GPIO 12");
+static_assert(Pins::SPI_SCK == 1, "ST7565R SCK must use GPIO 1");
+static_assert(Pins::SPI_MOSI == 2, "ST7565R MOSI must use GPIO 2");
+static_assert(Pins::SPI_MISO == 3, "ST7565R MISO must use GPIO 3");
+static_assert(ST7565R_ROTATION_CCW90 == 1,
+              "ST7565R must rotate counter-clockwise 90 degrees");
+static_assert(ST7565R_ROTATED_WIDTH == 64,
+              "Rotated ST7565R width must be 64 dots");
+static_assert(ST7565R_ROTATED_HEIGHT == 128,
+              "Rotated ST7565R height must be 128 dots");

@@ -75,6 +75,14 @@ void uiTaskFunc(void* /*pvParameters*/) {
             tickCount = 0;
             const VarioState s = SharedState::readFresh(nowMs);
             const GpsState fresh = SharedState::readGps(nowMs);
+
+            // Auto-enable landing mode when in flight and altitude is low
+            if (s.flightMode == 2 && s.altitudeM < 500) {
+                display.setLandingMode(true);
+            } else if (s.flightMode != 2) {
+                display.setLandingMode(false);
+            }
+
             display.render(s, fresh.latitude, fresh.longitude,
                 fresh.altitudeM, fresh.satellites, fresh.fix && fresh.altitudeValid);
         }
