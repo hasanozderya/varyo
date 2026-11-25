@@ -2,18 +2,25 @@
 #include "config.h"
 #include "shared_state.h"
 #include "display.h"
+#if VARIO_ENABLE_GPS != 0
 #include "xctrack_protocol.h"
 #include <TinyGPSPlus.h>
 #include <HardwareSerial.h>
+#endif
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <time.h>
 #include <math.h>
+#include <stdlib.h>
 
 void uiTaskFunc(void* /*pvParameters*/) {
-    static HardwareSerial gpsSerial(0); // ESP32-S3 UART0, pins GPIO 43/44
+#if VARIO_ENABLE_GPS != 0
+    static HardwareSerial gpsSerial(0); // UART0 routed to Pins::GPS_RX/TX
+    gpsSerial.setRxBufferSize(1024); // Retain NMEA while the TFT is redrawn.
     gpsSerial.begin(Timing::GPS_BAUD, SERIAL_8N1, Pins::GPS_RX, Pins::GPS_TX);
     static TinyGPSPlus gps;
+    static TinyGPSCustom gpGeoid(gps, "GPGGA", 11), gnGeoid(gps, "GNGGA", 11);
+#endif
 
     static Display display;
     display.begin();
@@ -22,9 +29,10 @@ void uiTaskFunc(void* /*pvParameters*/) {
     TickType_t lastWake = xTaskGetTickCount();
     const uint32_t redrawEveryNTicks = Timing::UI_TASK_HZ / Timing::DISPLAY_REFRESH_HZ;
     uint32_t tickCount = 0;
-    GpsState state;
+    GpsState state{};
 
     for (;;) {
+#if VARIO_ENABLE_GPS != 0
         // Drain everything currently buffered — at 9600 baud a byte
         // arrives roughly every ~1ms, so this must not wait for a full
         // NMEA sentence before yielding back to vTaskDelayUntil.
@@ -35,6 +43,13 @@ void uiTaskFunc(void* /*pvParameters*/) {
         }
 
         const uint32_t nowMs = millis();
+        if (gpGeoid.isUpdated() || gnGeoid.isUpdated()) {
+            const char* text = gnGeoid.isUpdated() ? gnGeoid.value() : gpGeoid.value();
+            char* end = nullptr;
+            const double value = strtod(text, &end);
+            state.geoidValid = *text && end && !*end && isfinite(value) && fabs(value) <= 200;
+            if (state.geoidValid) { state.geoidSeparationM = (float)value; state.geoidMs = nowMs; }
+        }
         if (gps.location.isUpdated()) {
             state.latitude = gps.location.lat(); state.longitude = gps.location.lng();
             state.fixMs = nowMs - gps.location.age();
@@ -69,6 +84,9 @@ void uiTaskFunc(void* /*pvParameters*/) {
                 state.utcValid = true;
             }
         }
+#else
+        const uint32_t nowMs = millis();
+#endif
         SharedState::writeGps(state);
         display.service();
         if (++tickCount >= redrawEveryNTicks) {
@@ -76,15 +94,7 @@ void uiTaskFunc(void* /*pvParameters*/) {
             const VarioState s = SharedState::readFresh(nowMs);
             const GpsState fresh = SharedState::readGps(nowMs);
 
-            // Auto-enable landing mode when in flight and altitude is low
-            if (s.flightMode == 2 && s.altitudeM < 500) {
-                display.setLandingMode(true);
-            } else if (s.flightMode != 2) {
-                display.setLandingMode(false);
-            }
-
-            display.render(s, fresh.latitude, fresh.longitude,
-                fresh.altitudeM, fresh.satellites, fresh.fix && fresh.altitudeValid);
+            display.render(s, fresh);
         }
 
         vTaskDelayUntil(&lastWake, period);
