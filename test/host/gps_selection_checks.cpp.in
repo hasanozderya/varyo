@@ -1,23 +1,21 @@
-#include "config.h"
+﻿#include "config.h"
 
 #if !defined(VARIO_ENABLE_GPS)
 #error "VARIO_ENABLE_GPS must be defined for host GPS selection checks"
 #endif
 
-#define GPS_RX_VALUE Pins::GPS_RX
-#define GPS_TX_VALUE Pins::GPS_TX
-
 static_assert(Pins::SPI_SCK == 1, "SPI SCK must use GPIO 1");
 static_assert(Pins::SPI_MOSI == 2, "SPI MOSI must use GPIO 2");
 static_assert(Pins::SPI_MISO == 3, "SPI MISO must use GPIO 3");
 
-#if VARIO_ENABLE_GPS
-static_assert(GPS_RX_VALUE == 0, "GPS RX must use GPIO 0 when enabled");
-static_assert(GPS_TX_VALUE == 1, "GPS TX must use GPIO 1 when enabled");
+#if VARIO_ENABLE_GPS != 0
+#if !defined(VARIO_GPS_PINS_AVAILABLE)
+#error "VARIO_GPS_PINS_AVAILABLE must be defined when GPS is enabled"
+#endif
+static_assert(Pins::GPS_RX == 0, "GPS RX must use GPIO 0 when enabled");
+static_assert(Pins::GPS_TX == 1, "GPS TX must use GPIO 1 when enabled");
 #else
-#undef GPS_RX_VALUE
-#undef GPS_TX_VALUE
-#if defined(GPS_RX_VALUE) || defined(GPS_TX_VALUE)
-#error "GPS pins must be absent when GPS is disabled"
+#if defined(VARIO_GPS_PINS_AVAILABLE)
+#error "VARIO_GPS_PINS_AVAILABLE must be absent when GPS is disabled"
 #endif
 #endif
