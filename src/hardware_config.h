@@ -11,9 +11,14 @@
 #define IMU_BMI160     5
 #define IMU_BMI270     6
 #define IMU_BNO055     7
+#define IMU_BMX160     8
 
 #ifndef VARIO_IMU_TYPE
-#define VARIO_IMU_TYPE IMU_MPU6050
+#define VARIO_IMU_TYPE IMU_BMX160
+#endif
+
+#if VARIO_IMU_TYPE < IMU_MPU6050 || VARIO_IMU_TYPE > IMU_BMX160
+#error "Unsupported VARIO_IMU_TYPE"
 #endif
 
 #ifndef VARIO_IMU_ADDRESS
@@ -25,6 +30,22 @@
 #else
 #define VARIO_IMU_ADDRESS 0x68
 #endif
+#endif
+
+#if (VARIO_IMU_TYPE == IMU_LSM6DS3 || \
+     VARIO_IMU_TYPE == IMU_LSM6DS3TR || \
+     VARIO_IMU_TYPE == IMU_LSM6DSOX) && \
+    (VARIO_IMU_ADDRESS != 0x6A && VARIO_IMU_ADDRESS != 0x6B)
+#error "Selected LSM6DS IMU address must be 0x6A or 0x6B"
+#elif VARIO_IMU_TYPE == IMU_BNO055 && \
+      (VARIO_IMU_ADDRESS != 0x28 && VARIO_IMU_ADDRESS != 0x29)
+#error "BNO055 address must be 0x28 or 0x29"
+#elif (VARIO_IMU_TYPE == IMU_MPU6050 || \
+       VARIO_IMU_TYPE == IMU_BMI160 || \
+       VARIO_IMU_TYPE == IMU_BMX160 || \
+       VARIO_IMU_TYPE == IMU_BMI270) && \
+      (VARIO_IMU_ADDRESS != 0x68 && VARIO_IMU_ADDRESS != 0x69)
+#error "Selected IMU address must be 0x68 or 0x69"
 #endif
 
 // Select the fitted barometer. Only one driver is compiled into a firmware
@@ -42,7 +63,7 @@
 #define BAROMETER_BME280  11
 
 #ifndef VARIO_BAROMETER_TYPE
-#define VARIO_BAROMETER_TYPE BAROMETER_MS5607
+#define VARIO_BAROMETER_TYPE BAROMETER_BMP388
 #endif
 
 #ifndef VARIO_BAROMETER_ADDRESS
@@ -76,25 +97,47 @@
        VARIO_BAROMETER_TYPE == BAROMETER_BMP581) && \
       (VARIO_BAROMETER_ADDRESS != 0x46 && VARIO_BAROMETER_ADDRESS != 0x47)
 #error "BMP580/BMP581 address must be 0x46 or 0x47"
-#elif (VARIO_BAROMETER_TYPE != BAROMETER_LPS22HB && \
-       VARIO_BAROMETER_TYPE != BAROMETER_BMP580 && \
-       VARIO_BAROMETER_TYPE != BAROMETER_BMP581) && \
+#elif (VARIO_BAROMETER_TYPE == BAROMETER_MS5607 || \
+       VARIO_BAROMETER_TYPE == BAROMETER_MS5611 || \
+       VARIO_BAROMETER_TYPE == BAROMETER_BMP280 || \
+       VARIO_BAROMETER_TYPE == BAROMETER_BME280 || \
+       VARIO_BAROMETER_TYPE == BAROMETER_DPS310 || \
+       VARIO_BAROMETER_TYPE == BAROMETER_HP303B || \
+       VARIO_BAROMETER_TYPE == BAROMETER_BMP388 || \
+       VARIO_BAROMETER_TYPE == BAROMETER_BMP390) && \
       (VARIO_BAROMETER_ADDRESS != 0x76 && VARIO_BAROMETER_ADDRESS != 0x77)
 #error "Selected barometer address must be 0x76 or 0x77"
+#endif
+
+#ifndef VARIO_ENABLE_GPS
+#define VARIO_ENABLE_GPS 1
+#endif
+
+#if VARIO_ENABLE_GPS != 0 && VARIO_ENABLE_GPS != 1
+#error "Unsupported VARIO_ENABLE_GPS value; expected 0 or 1"
 #endif
 
 namespace Pins {
 constexpr int I2C_SDA = 8;
 constexpr int I2C_SCL = 9;
-constexpr int GPS_RX = 2;
-constexpr int GPS_TX = 1;
+#if VARIO_ENABLE_GPS != 0
+#define VARIO_GPS_PINS_AVAILABLE
+#ifndef VARIO_GPS_RX
+#define VARIO_GPS_RX 0
+#endif
+#ifndef VARIO_GPS_TX
+#define VARIO_GPS_TX 1
+#endif
+constexpr int GPS_RX = VARIO_GPS_RX;
+constexpr int GPS_TX = VARIO_GPS_TX;
+#endif
 constexpr int DISPLAY_CS = 10;
 constexpr int DISPLAY_DC = 11;
 constexpr int DISPLAY_RST = 12;
 constexpr int DISPLAY_BL = 13;
-constexpr int SPI_SCK = 14;
-constexpr int SPI_MOSI = 15;
-constexpr int SPI_MISO = 16;
+constexpr int SPI_SCK = 1;
+constexpr int SPI_MOSI = 2;
+constexpr int SPI_MISO = 3;
 constexpr int AUDIO_DATA = 4;
 constexpr int AUDIO_BCLK = 5;
 constexpr int AUDIO_WS = 6;
@@ -105,3 +148,18 @@ constexpr uint8_t BAROMETER = VARIO_BAROMETER_ADDRESS;
 constexpr uint8_t IMU = VARIO_IMU_ADDRESS;
 constexpr uint8_t OLED = 0x3C;
 } // namespace I2CAddr
+
+#define DISPLAY_ILI9341     1
+#define DISPLAY_ST7565R_SPI 2
+
+#ifndef VARIO_DISPLAY_TYPE
+#define VARIO_DISPLAY_TYPE DISPLAY_ILI9341
+#endif
+
+#if VARIO_DISPLAY_TYPE < DISPLAY_ILI9341 || VARIO_DISPLAY_TYPE > DISPLAY_ST7565R_SPI
+#error "Unsupported VARIO_DISPLAY_TYPE"
+#endif
+
+#define ST7565R_ROTATION_CCW90 1
+#define ST7565R_ROTATED_WIDTH 64
+#define ST7565R_ROTATED_HEIGHT 128
