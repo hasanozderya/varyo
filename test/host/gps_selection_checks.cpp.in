@@ -19,3 +19,5 @@ static_assert(Pins::GPS_TX == 1, "GPS TX must use GPIO 1 when enabled");
 #error "VARIO_GPS_PINS_AVAILABLE must be absent when GPS is disabled"
 #endif
 #endif
+
+int main() { return 0; }
