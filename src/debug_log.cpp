@@ -1,42 +1,43 @@
 #include "debug_log.h"
+
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
-#include <string.h>
 #include <stdarg.h>
+#include <string.h>
 
 namespace {
-    SemaphoreHandle_t s_mutex = nullptr;
-    constexpr size_t  BUF_CAP = 4096; // usable capacity (1 byte reserved for '\0')
-    char   s_buf[BUF_CAP + 1];
-    size_t s_len = 0;
+SemaphoreHandle_t s_mutex = nullptr;
+constexpr size_t BUF_CAP = 4096; // usable capacity (1 byte reserved for '\0')
+char s_buf[BUF_CAP + 1];
+size_t s_len = 0;
 
-    // Monotonic counters for pullNewForSerial(): s_totalAppended never
-    // decreases, so "bytes evicted so far" = s_totalAppended - s_len at
-    // any point in time. s_serialCursor tracks how far the (single)
-    // Serial-mirroring consumer has read.
-    size_t s_totalAppended = 0;
-    size_t s_serialCursor  = 0;
+// Monotonic counters for pullNewForSerial(): s_totalAppended never
+// decreases, so "bytes evicted so far" = s_totalAppended - s_len at
+// any point in time. s_serialCursor tracks how far the (single)
+// Serial-mirroring consumer has read.
+size_t s_totalAppended = 0;
+size_t s_serialCursor = 0;
 
-    // Caller must already hold s_mutex.
-    void appendLocked(const char* text) {
-        size_t addLen = strlen(text);
-        if (addLen > BUF_CAP) {
-            // Pathological single write larger than the whole buffer —
-            // keep only its tail.
-            text += (addLen - BUF_CAP);
-            addLen = BUF_CAP;
-        }
-        if (s_len + addLen > BUF_CAP) {
-            size_t drop = (s_len + addLen) - BUF_CAP;
-            memmove(s_buf, s_buf + drop, s_len - drop);
-            s_len -= drop;
-        }
-        memcpy(s_buf + s_len, text, addLen);
-        s_len += addLen;
-        s_buf[s_len] = '\0';
-        s_totalAppended += addLen;
+// Caller must already hold s_mutex.
+void appendLocked(const char* text) {
+    size_t addLen = strlen(text);
+    if (addLen > BUF_CAP) {
+        // Pathological single write larger than the whole buffer —
+        // keep only its tail.
+        text += (addLen - BUF_CAP);
+        addLen = BUF_CAP;
     }
+    if (s_len + addLen > BUF_CAP) {
+        size_t drop = (s_len + addLen) - BUF_CAP;
+        memmove(s_buf, s_buf + drop, s_len - drop);
+        s_len -= drop;
+    }
+    memcpy(s_buf + s_len, text, addLen);
+    s_len += addLen;
+    s_buf[s_len] = '\0';
+    s_totalAppended += addLen;
 }
+} // namespace
 
 void DebugLog::init() {
     s_mutex = xSemaphoreCreateMutex();
@@ -51,7 +52,8 @@ void DebugLog::log(const char* text) {
     // kesilince vario donuyor" hatasi) buradan tamamen kaldirildi.
     // Serial mirror'lama artik SADECE ble_task icinde, dusuk oncelikli
     // ve non-blocking sekilde, pullNewForSerial() ile yapiliyor.
-    if (!s_mutex) return;
+    if (!s_mutex)
+        return;
     if (xSemaphoreTake(s_mutex, 0) == pdTRUE) {
         appendLocked(text);
         xSemaphoreGive(s_mutex);
@@ -78,7 +80,8 @@ String DebugLog::snapshot() {
 
 String DebugLog::pullNewForSerial() {
     String out;
-    if (!s_mutex) return out;
+    if (!s_mutex)
+        return out;
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
         size_t evictedTotal = s_totalAppended - s_len; // artik buffer'da olmayan toplam bayt
 

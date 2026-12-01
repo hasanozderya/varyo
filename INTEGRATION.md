@@ -1,312 +1,73 @@
-# ESP32 Vario + Flutter BLE - Entegrasyon Rehberi
-
-Bu doküman, ESP32 firmware ve Flutter uygulamasının birlikte nasıl çalıştığını açıklar.
-
-## Sistem Genel Bakış
-
-```
-┌─────────────────┐         BLE          ┌─────────────────┐
-│   ESP32 Vario   │ ◄──────────────────► │ Flutter App     │
-│                 │                      │                 │
-│  ┌───────────┐  │                      │  ┌───────────┐  │
-│  │ Barometer │  │                      │  │ VarioPage │  │
-│  │   + IMU   │  │                      │  │           │  │
-│  └───────────┘  │                      │  └───────────┘  │
-│       │         │                      │       │         │
-│       ▼         │                      │       ▼         │
-│  ┌───────────┐  │                      │  ┌───────────┐  │
-│  │Vario Task │  │  Telemetry (20B)     │  │BLE Control │  │
-│  │  (100Hz)  │  │ ──────────────────► │  │           │  │
-│  └───────────┘  │                      │  └───────────┘  │
-│       │         │                      │       │         │
-│       ▼         │                      │       ▼         │
-│  ┌───────────┐  │                      │  ┌───────────┐  │
-│  │ BLE Task  │  │  JSON commands      │  │ Commands  │  │
-│  │           │  │ ◄────────────────── │  │           │  │
-│  └───────────┘  │                      │  └───────────┘  │
-└─────────────────┘                      └─────────────────┘
-```
-
-## Veri Akışı
-
-### ESP32 → Flutter (Telemetri)
-
-**Vario Task (100Hz)** sensör verilerini işler:
-1. Barometre ve IMU'dan veri oku
-2. Kalman filtre ile füzyon
-3. SharedState'e yaz
-4. BLE Task telemetri paketi oluştur (20 byte)
-5. BLE üzerinden notify
-
-**Flutter App** telemetri alır:
-1. BLE notify callback
-2. 20 byte paketi decode
-3. VarioTelemetry model'e dönüştür
-4. UI'da göster (vario_page.dart)
-5. Grafikleri güncelle
-
-### Flutter → ESP32 (Komutlar)
-
-**Flutter App** komut gönderir:
-1. JSON komut oluştur
-2. BLE write with response
-3. Cevabı bekle (indicate)
-4. Sonucu işle
-
-**ESP32 BLE Task** komut işler:
-1. BLE write callback
-2. JSON parse
-3. Komutu execute
-4. Sonucu JSON olarak indicate
-
-## Servisler ve Karakteristikler
-
-### Vario Service
-UUID: `6e400001-b5a3-f393-e0a9-e50e24dcca9e`
-
-### Karakteristikler
-
-| Karakteristik | UUID | Yön | Özellik | Kullanım |
-|---------------|------|-----|---------|----------|
-| Command RX | 6e400002 | Write | Write with response | Komut gönderme |
-| JSON TX | 6e400003 | Indicate | Indicate | JSON cevap |
-| Telemetry | 6e400004 | Notify | Notify | Canlı telemetri |
-| GPS | 6e400005 | Notify | Notify | GPS verileri |
-| Health | 6e400006 | Notify | Notify | Cihaz sağlığı |
-
-## Kurulum Adımları
-
-### 1. ESP32 Firmware Hazırlığı
-
-```bash
-cd varyo
-pio run
-pio run --target upload
-```
-
-Seri monitör ile kontrol:
-```bash
-pio device monitor
-```
-
-### 2. Flutter Uygulaması Hazırlığı
-
-```bash
-cd vario_ble
-flutter pub get
-flutter run
-```
-
-### 3. Bağlantı
-
-1. ESP32'yi aç (BLE advertising başlar)
-2. Flutter uygulamasında "Tara" butonuna bas
-3. Cihazı seç ve bağlan
-4. Telemetri akışı başlar
+# ESP32 Vario + Android entegrasyonu
 
-## Örnek Kullanım Senaryoları
+Firmware: bu proje. Flutter uygulaması: C:/Users/ozder/StudioProjects/vario_ble.
 
-### Senaryo 1: Yükseklik Kalibrasyonu
+## Görevlerin sorumluluğu
 
-**Flutter:**
-```dart
-await controller.calibrateAltitude(altitude: 500);
-```
+| İşlev | Cihaz | Telefon |
+|---|---|---|
+| Basınç, IMU ve vario | Ölçer, filtreler, güncelliği bildirir | Telemetriyi görüntüler |
+| QNH ve ses/filtre ayarları | Doğrular, NVS'ye yazar, geri okuyup doğrular | Seri komut gönderir ve ayarları tekrar okur |
+| GPS | Kalite, konum, hareket ve UTC durumunu sağlar | Güncel cihaz/telefon konumunu seçer |
+| Uçuş başlangıç/bitiş | Uçuş durumu ve süreyi takip eder | Kalıcı uçuş ve IGC kaydı oluşturur |
+| Hava sahası | Veri tabanı veya giriş uyarısı yok | OpenAIP/OpenAir, harita, irtifaya bağlı uyarı |
+| İniş yardımı | Hedef veya yaklaşma hesabı yok | Doğrulanmış hedef ve güncel ölçümle hesaplar |
+| Ses | I2S vario ve kayıtlı Türkçe bildirimler | Telefon TTS uyarıları |
+| Trend | RAM'de 30 dakika | Sayfalı geçmişi alır |
+| Pil | Ölçüm donanımı tanımlı değil | Telefon pili ayrı gösterilir |
 
-**ESP32:**
-1. Komut al: `{"id":1,"cmd":"calibrateAltitude","params":{"altitude":500}}`
-2. Basınç oku
-3. QNH hesapla
-4. Ayarları kaydet (NVS)
-5. Cevap gönder: `{"id":1,"ok":true,"result":{"qnh":1013.25,"altitude":500}}`
+Hava sahası ve iniş yardımcısı telefon uygulaması çalışırken kullanılır. Firmware bu özellikler varmış gibi status.capabilities döndürmez. Cihazın startFlight komutu sensörleri sıfırlamaz ve cihazda kalıcı kayıt başlatmaz.
 
-### Senaryo 2: Uçuş Başlatma
+## BLE bağlantısı
 
-**Flutter:**
-```dart
-await flightController.startFlight();
-```
+Ana servis 6e400001-b5a3-f393-e0a9-e50e24dcca9e.
 
-**ESP32:**
-1. Komut al: `{"id":2,"cmd":"startFlight"}`
-2. Flight mode değiştir
-3. Kayıt başlat
-4. Cevap gönder
+| Karakteristik | UUID ilk grubunun sonu | Kullanım |
+|---|---|---|
+| RX | 0002 | Şifreli, kimliği doğrulanmış write with response |
+| TX | 0003 | JSON için indication; XCTrack NMEA için notify |
+| Telemetri | 0004 | 20 bayt, v1; 5 Hz read/notify |
+| GPS | 0005 | 20 bayt, v1; 2 Hz read/notify |
+| Sağlık | 0006 | 20 bayt, v1; 2 Hz read/notify |
 
-### Senaryo 3: Ayarları Güncelleme
+İlk eşleşmede TFT'de görülen altı haneli PIN kullanılır. Uygulama TX'e indication, telemetri/GPS/sağlığa notification abone olur. GATT işlemleri ve komutlar sırayla yürütülür; bir yanıt beklenirken ikinci komut gönderilmez.
 
-**Flutter:**
-```dart
-await controller.setSettings(
-  fusion: VarioFusionSettings(alpha: 0.95, qnh: 1013.25),
-  audio: VarioAudioSettings(volume: 80, toneMin: 400),
-);
-```
+Komutlar UTF-8 tek satır JSON + LF biçimindedir. LF hariç en fazla 511 bayt. Yanıtın id ve ok alanları kontrol edilir; BLE write cevabı ayarın kaydedildiği anlamına gelmez.
 
-**ESP32:**
-1. Komut al
-2. Parametreleri validate et
-3. NVS'e kaydet
-4. Runtime'a uygula
-5. Cevap gönder
+    {"id":1,"cmd":"status"}
+    {"id":2,"cmd":"getSettings"}
+    {"id":3,"cmd":"setSettings","params":{"audio":{"volume":70}}}
+    {"id":4,"cmd":"setSettings","params":{"fusion":{"qnh":1013.25}}}
 
-## Senkronizasyon
+Firmware 2.2.0 tek ayar grubunu kabul eder. Önceki sürümlerde iki grup birlikte gönderilir; status.capabilities.partialSettings destek bilgisini verir. Başarılı yanıttan sonra getSettings ile geri okuma yapılır. Yazma/geri okuma hatasında çalışan RAM ayarları değişmez ve settings_save_failed döner.
 
-### Telemetri Senkronizasyonu
+## Sağlık ve güncellik
 
-- ESP32: 100Hz üretim
-- BLE: ~10Hz notification rate (güç tasarrufu)
-- Flutter: 10Hz güncelleme
-- UI: 1-2Hz render (performans)
+Ana telemetri/GPS paket biçimleri değişmedi. Sağlık paketindeki bit3 gerçek ses çıkışı hazır, bit4 son ayar saklama doğrulaması başarılı anlamına gelir; yalnız firmware 2.2.0 ve sonrasında yorumlanır. Eski sürümlerde bu bitlerin sıfır olması arıza sayılmaz. Güncel telefon uygulaması teknik durum açıklamasında bu sorunları gösterir.
 
-### GPS Senkronizasyonu
+status içinde audioTaskRunning, audioReady, audioLastError, audioFailures, settingsStorageOk ve capabilities bulunur.
 
-- GPS: 1-10Hz (bağlı olarak)
-- BLE: Notify sadece veri değiştiğinde
-- Flutter: Otomatik handle
+Tekrarlanan ölçüm zamanı yeni örnek değildir. GPS hareket verisi konumdan bağımsız geçerlilik denetimine sahiptir. Ölçüm akışı durduğunda vario tonu ve sesli bildirim devam etmez. Yeniden bağlantıda eski JSON parçaları yeni oturuma taşınmaz.
 
-### Health Senkronizasyonu
+## Çalışma hızları
 
-- ESP32: 1Hz güncelleme
-- BLE: Notify
-- Flutter: 1Hz kontrol
+- Core 0: 100 Hz sensör/vario; ölçüm watchdog'u.
+- Core 1: 500 Hz GPS servis döngüsü; 5 Hz TFT.
+- BLE: 5 Hz telemetri, 2 Hz GPS/sağlık; JSON parçalı indication.
+- Ses: bağımsız Core 1 I2S görevi, 16 kHz PCM.
+- Bakım: IMU kalibrasyon kaydı, periyodik teşhis.
 
-## Hata Yönetimi
+## Doğrulama
 
-### Bağlantı Kopması
+    python test/host/run_host_checks.py
+    pio run -e esp32-s3-devkitc-1
 
-**ESP32:**
-- onDisconnect callback
-- Advertising restart
-- SharedState reset
+Telefon projesinde:
 
-**Flutter:**
-- Bağlantı durumu güncelle
-- Otomatik yeniden bağlanma (exponential backoff)
-- UI uyarısı
+    flutter analyze --no-pub
+    flutter test --no-pub --concurrency=1
+    flutter build apk --debug --no-pub
 
-### Komut Hatası
+Gerçek cihazda PIN eşleşmesi, BLE kopup yeniden bağlanma, sensör/GPS kaybı, hoparlör/ses kapatma ve yeniden başlatmada ayarların korunması ayrıca denenir. Derleme veya host kontrolü cihazda test yapılmış olduğu anlamına gelmez.
 
-**ESP32:**
-- JSON parse hatası → error response
-- Parametre hatası → error response
-- Execution hatası → error response
-
-**Flutter:**
-- Error response handle
-- UI'da göster
-- Retry mekanizması
-
-### Telemetri Kopması
-
-**Flutter:**
-- Packet age monitor
-- 2s timeout → stale warning
-- 5s timeout → disconnected
-
-## Performans Optimizasyonu
-
-### ESP32 Tarafı
-
-1. **BLE MTU**: Maksimum MTU kullan (default 23, negotiate 512)
-2. **Notification rate**: Gereksiz notification azalt
-3. **Queue sizes**: Optimal queue size (komut için 10, telemetri için 3)
-4. **Stack sizes**: Core-specific stack optimization
-
-### Flutter Tarafı
-
-1. **UI update**: 1-2Hz render yeterli
-2. **Chart sampling**: 10Hz'den 2Hz'e düşür
-3. **Memory disposal**: Gereksiz nesneleri temizle
-4. **Stream cancellation**: Dispose'de stream'leri cancel et
-
-## Güvenlik
-
-### Pairing
-
-- ESP32: LE Secure Connections
-- Passkey display (6 digit)
-- Bonding (saved pairing)
-
-### Authentication
-
-- ESP32: Authenticated writes (health karakteristiği)
-- Flutter: İzin kontrol
-
-### Data Integrity
-
-- BLE: CRC kontrol
-- JSON: Validate before execute
-- ESP32: Range check on parameters
-
-## Debugging
-
-### ESP32 Serial Debug
-
-```bash
-pio device monitor
-```
-
-Loglar:
-- BLE bağlantı durumu
-- Komut execution
-- Sensör durumu
-- Task bilgileri
-
-### Flutter Debug
-
-```bash
-flutter run --verbose
-```
-
-Loglar:
-- BLE events
-- Komut gönderim
-- Telemetri alım
-- UI state
-
-### Wireshark BLE Capture
-
-- BLE sniffer ile paket capture
-- Protocol analiz
-- Timing analizi
-
-## Troubleshooting
-
-### Sorun: Telemetri Güncellenmiyor
-
-**Çözümler:**
-1. Notify subscription aktif mi?
-2. ESP32 firmware versiyonu kontrol et
-3. Packet age kontrol et
-4. BLE MTU kontrol et
-
-### Sorun: Komut Yanıtı Yok
-
-**Çözümler:**
-1. Write with response kullanılıyor mu?
-2. Indicate subscription aktif mi?
-3. JSON format doğru mu?
-4. ESP32'de komut implement edilmiş mi?
-
-### Sorun: GPS Verisi Yok
-
-**Çözümler:**
-1. GPS karakteristiği notify subscription
-2. ESP32'de GPS verisi üretiliyor mu?
-3. BLE notification gönderiliyor mu?
-
-## Gelecek Geliştirmeler
-
-1. **Firmware OTA**: BLE üzerinden firmware güncelleme
-2. **IGC Kayıt**: Standart IGC formatında uçuş kaydı
-3. **Live Tracking**: Sunucuya canlı veri gönderme
-4. **Voice Commands**: Sesli komut desteği
-5. **Multiple Devices**: Birden fazla cihaz desteği
-
-## Kaynaklar
-
-- ESP32 Firmware: [varyo/](./)
-- Flutter App: [vario_ble/](../vario_ble/)
-- BLE Protocol: [vario_ble/PROTOCOL.md](../vario_ble/PROTOCOL.md)
-- Flutter Dev Guide: [vario_ble/DEVELOPER.md](../vario_ble/DEVELOPER.md)
+Ayrıntılı sınırlar ve paket ofsetleri: [BLE_ANDROID.md](src/docs/BLE_ANDROID.md).

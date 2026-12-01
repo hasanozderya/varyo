@@ -1,0 +1,224 @@
+#include "imus/imu.h"
+#include "Preferences.h"
+#include "Wire.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+uint64_t fakeUs = 0;
+uint32_t fakeToneHz = 0, fakeDuty = 0, toneChanges = 0;
+TwoWire Wire;
+bool failStorage = false;
+bool failReadback = false;
+std::map<std::string, std::vector<uint8_t>> fakeNvs;
+
+namespace I2CBus {
+bool ping(uint8_t, TickType_t) {
+    return true;
+}
+bool lock(TickType_t) {
+    return true;
+}
+void unlock() {}
+} // namespace I2CBus
+
+namespace {
+void check(bool condition, const char* message) {
+    if (condition)
+        return;
+    std::fprintf(stderr, "FAIL: %s\n", message);
+    std::exit(1);
+}
+
+bool near(float actual, float expected, float tolerance = 0.0001f) {
+    return std::fabs(actual - expected) <= tolerance;
+}
+
+std::string nvsKey() {
+    return "imu_cal/sensor_" + std::to_string((unsigned long)VARIO_IMU_TYPE);
+}
+
+void setI16(uint8_t address, int16_t value) {
+    const uint16_t bits = (uint16_t)value;
+    Wire.setRegister(address, (uint8_t)(bits & 0xFF));
+    Wire.setRegister(address + 1, (uint8_t)(bits >> 8));
+}
+
+void prepareDevice(int16_t gyroX = 0, int16_t gyroY = 0, int16_t gyroZ = 0,
+                   int16_t temperatureRaw = 1024) {
+    Wire.setRegister(0x00, 0xD8);
+    Wire.setRegister(0x1B, 0xC0);
+    setI16(0x0C, gyroX);
+    setI16(0x0E, gyroY);
+    setI16(0x10, gyroZ);
+    setI16(0x12, 0);
+    setI16(0x14, 0);
+    setI16(0x16, 8192);
+    setI16(0x20, temperatureRaw);
+}
+
+struct LegacyV4Record {
+    uint32_t version;
+    uint32_t sensorType;
+    float gyroDps[3];
+    float accelBiasG;
+    float temperatureC;
+};
+
+struct V5Record {
+    uint32_t version;
+    uint32_t sensorType;
+    float gyroDps[3];
+    float temperatureC;
+};
+
+void saveLegacyV4(const LegacyV4Record& record) {
+    std::vector<uint8_t> bytes(sizeof(record));
+    std::memcpy(bytes.data(), &record, sizeof(record));
+    fakeNvs[nvsKey()] = bytes;
+}
+
+bool beginImu(Imu& imu) {
+    prepareDevice();
+    return imu.begin();
+}
+
+void testMissingOrInvalidCalibrationStartsUncalibrated() {
+    fakeNvs.clear();
+    failReadback = false;
+    Imu missing;
+    check(beginImu(missing), "IMU starts without a saved calibration");
+    check(!missing.calibrated() && missing.gyroBiasDps(0) == 0 &&
+              missing.gyroBiasDps(1) == 0 && missing.gyroBiasDps(2) == 0,
+          "missing calibration leaves gyro biases at zero");
+
+    fakeNvs[nvsKey()] = {1, 2, 3};
+    Imu malformed;
+    check(beginImu(malformed), "IMU starts with a malformed calibration record");
+    check(!malformed.calibrated() && malformed.gyroBiasDps(0) == 0,
+          "malformed calibration is rejected");
+}
+
+void testV4CalibrationLoadsGyroAndTemperatureOnly() {
+    fakeNvs.clear();
+    saveLegacyV4({4, VARIO_IMU_TYPE, {1.25f, -2.5f, 0.75f}, 0.12f, 25.0f});
+    Imu imu;
+    check(beginImu(imu), "IMU starts with a legacy calibration");
+    check(imu.calibrated() && near(imu.gyroBiasDps(0), 1.25f) &&
+              near(imu.gyroBiasDps(1), -2.5f) && near(imu.gyroBiasDps(2), 0.75f),
+          "legacy calibration gyro biases remain active");
+    check(imu.accelBiasG() == 0.0f,
+          "legacy accelerometer residual is ignored instead of loaded");
+
+    float ax, ay, az, gx, gy, gz;
+    fakeUs += 200000;
+    check(imu.read(ax, ay, az, gx, gy, gz), "IMU returns a sample with legacy calibration");
+    check(near(gx, -0.021816616f) && near(gy, 0.04363323f),
+          "loaded gyro biases are applied to sensor readings");
+    check(imu.calibrationTemperatureOk(), "legacy calibration temperature is loaded");
+}
+
+void testCalibrationTemperatureToleranceBoundary() {
+    fakeNvs.clear();
+    saveLegacyV4({4, VARIO_IMU_TYPE, {0.0f, 0.0f, 0.0f}, 0.0f, 25.0f});
+    Imu imu;
+    check(beginImu(imu), "IMU starts for the temperature boundary test");
+
+    float ax, ay, az, gx, gy, gz;
+    prepareDevice(0, 0, 0, -4096); // 15°C, exactly 10°C below calibration.
+    fakeUs += 200000;
+    check(imu.read(ax, ay, az, gx, gy, gz) && imu.calibrationTemperatureOk(),
+          "exactly 10°C below calibration remains valid");
+
+    prepareDevice(0, 0, 0, 6144); // 35°C, exactly 10°C above calibration.
+    fakeUs += 200000;
+    check(imu.read(ax, ay, az, gx, gy, gz) && imu.calibrationTemperatureOk(),
+          "exactly 10°C above calibration remains valid");
+
+    prepareDevice(0, 0, 0, -4100);
+    fakeUs += 200000;
+    check(imu.read(ax, ay, az, gx, gy, gz) && !imu.calibrationTemperatureOk(),
+          "more than 10°C below calibration is invalid");
+
+    prepareDevice(0, 0, 0, 6196);
+    fakeUs += 200000;
+    check(imu.read(ax, ay, az, gx, gy, gz) && !imu.calibrationTemperatureOk(),
+          "more than 10°C above calibration is invalid");
+}
+
+void runGroundCalibration(Imu& imu) {
+    float ax, ay, az, gx, gy, gz;
+    fakeUs += 200000;
+    check(imu.read(ax, ay, az, gx, gy, gz), "ground calibration temperature is refreshed");
+    imu.startGroundCalibration();
+    for (int i = 0; i < 301; ++i) {
+        check(imu.read(ax, ay, az, gx, gy, gz), "ground calibration reads an IMU sample");
+        fakeUs += 10000;
+    }
+    imu.serviceGroundCalibration();
+}
+
+void testGroundCalibrationWritesV5WithoutAccelResidual() {
+    fakeNvs.clear();
+    failStorage = false;
+    prepareDevice(66, -131, 33);
+    Imu imu;
+    check(imu.begin(), "IMU starts for app-triggered ground calibration");
+    runGroundCalibration(imu);
+    check(imu.calibrationStatus() == Imu::CalibrationStatus::Saving,
+          "accepted ground calibration is queued for storage");
+    Imu::serviceStorage();
+    imu.serviceGroundCalibration();
+    check(imu.calibrationStatus() == Imu::CalibrationStatus::Saved && imu.calibrated(),
+          "stored ground calibration becomes active");
+
+    const auto it = fakeNvs.find(nvsKey());
+    check(it != fakeNvs.end() && it->second.size() == sizeof(V5Record),
+          "new NVS record has only the version-5 fields");
+    V5Record record{};
+    std::memcpy(&record, it->second.data(), sizeof(record));
+    check(record.version == 5 && record.sensorType == VARIO_IMU_TYPE &&
+              near(record.gyroDps[0], 66.0f / 65.536f) &&
+              near(record.gyroDps[1], -131.0f / 65.536f) &&
+              near(record.gyroDps[2], 33.0f / 65.536f) && near(record.temperatureC, 25.0f),
+          "version-5 record contains the measured gyro biases and temperature");
+
+    Imu reloaded;
+    check(beginImu(reloaded) && reloaded.calibrated() &&
+              near(reloaded.gyroBiasDps(0), record.gyroDps[0]),
+          "version-5 calibration reloads after restart");
+    failStorage = false;
+}
+
+void testNvsWriteFailureDoesNotMarkCalibrationSaved() {
+    fakeNvs.clear();
+    failStorage = true;
+    prepareDevice(66, -131, 33);
+    Imu imu;
+    check(imu.begin(), "IMU starts for failed-storage calibration");
+    runGroundCalibration(imu);
+    check(imu.calibrationStatus() == Imu::CalibrationStatus::Saving,
+          "ground calibration queues before the storage result");
+    Imu::serviceStorage();
+    imu.serviceGroundCalibration();
+    check(imu.calibrationStatus() == Imu::CalibrationStatus::SaveFailed && !imu.calibrated(),
+          "failed NVS write does not mark calibration saved");
+    failStorage = false;
+}
+} // namespace
+
+int main() {
+    Imu::initStorage();
+    testMissingOrInvalidCalibrationStartsUncalibrated();
+    testV4CalibrationLoadsGyroAndTemperatureOnly();
+    testCalibrationTemperatureToleranceBoundary();
+    testGroundCalibrationWritesV5WithoutAccelResidual();
+    testNvsWriteFailureDoesNotMarkCalibrationSaved();
+    std::puts("PASS: IMU calibration persistence and temperature checks");
+    return 0;
+}

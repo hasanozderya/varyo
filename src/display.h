@@ -1,20 +1,23 @@
 #pragma once
+#include "config.h"
 #include "shared_state.h"
+
 #include <stdint.h>
 
 class Display {
-public:
+  public:
     bool begin();
-    void render(const VarioState& state, double gpsLat, double gpsLng,
-                double gpsAltM, uint8_t satellites, bool gpsFix);
+#if VARIO_DISPLAY_TYPE == DISPLAY_ST7565R_SPI
+    void setSleep(bool sleeping);
+#endif
+    void render(const VarioState& state, const GpsState& gps);
     void service();
-    void setLandingMode(bool enabled);
-private:
+
+  private:
     bool available_ = false;
     uint8_t nextChunk_ = 16;
     bool firstFrame_ = true;
-    bool landingMode_ = false;
-    char lastHeader_[24] = {0};
+    char lastHeader_[48] = {0};
     char lastClimb_[16] = {0};
     char lastAlt_[20] = {0};
     char lastGps_[20] = {0};
@@ -26,8 +29,5 @@ private:
     uint32_t lastGaugeUpdate_ = 0;
 
     void drawVarioGauge(float varioMps);
-    void drawAltitudeBar(float altitudeM, float targetAltitudeM);
-    void drawBatteryIndicator(int batteryPercent);
-    void drawLandingGuidance(float distanceM, float bearingDeg, float altitudeMarginM);
-    void drawSignalIndicator(int strength);
+    void drawAltitudeBar(float altitudeM);
 };

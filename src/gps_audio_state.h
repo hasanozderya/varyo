@@ -2,7 +2,7 @@
 #include <stdint.h>
 
 class GpsAudioState {
-public:
+  public:
     enum class Event { None, Acquired, Lost };
 
     Event update(uint32_t nowMs, bool fix) {
@@ -11,7 +11,8 @@ public:
             candidateSinceMs_ = nowMs;
         }
         const uint32_t delayMs = fix ? 2000u : 5000u;
-        if ((uint32_t)(nowMs-candidateSinceMs_) < delayMs) return Event::None;
+        if ((uint32_t)(nowMs - candidateSinceMs_) < delayMs)
+            return Event::None;
         if (fix && !announcedFix_) {
             announcedFix_ = true;
             return Event::Acquired;
@@ -23,7 +24,7 @@ public:
         return Event::None;
     }
 
-private:
+  private:
     bool candidateFix_ = false;
     bool announcedFix_ = false;
     uint32_t candidateSinceMs_ = 0;

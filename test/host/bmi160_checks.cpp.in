@@ -1,0 +1,79 @@
+#include "imus/bmi160.h"
+#include "barometers/barometer_i2c.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+uint64_t fakeUs = 0;
+TwoWire Wire;
+
+namespace I2CBus {
+bool ping(uint8_t, TickType_t) { return true; }
+bool lock(TickType_t) { return true; }
+void unlock() {}
+}
+
+static void check(bool condition, const char* message) {
+    if (!condition) {
+        fprintf(stderr, "FAIL: %s\n", message);
+        exit(1);
+    }
+}
+
+int main() {
+    uint8_t value = 0;
+    Wire.setRegister(0x00, 0xD8);
+    check(ImuI2C::readByte(0x00, value), "IMU register byte is read");
+    check(Wire.lastStopBit(), "IMU register read separates write and read transactions");
+
+    uint32_t runtimeBusMisses = 0;
+    Wire.setRegister(0x10, 0xA5);
+    check(BarometerI2C::readRegisters(0x10, &value, 1, false, runtimeBusMisses),
+          "barometer register byte is read");
+    check(Wire.lastStopBit(), "barometer register read separates write and read transactions");
+    check(value == 0xA5, "barometer register value is preserved across STOP");
+
+    Wire.setRegister(0x00, 0xD8);
+    Bmi160Driver driver;
+    driver.startRecovery();
+    check(!driver.serviceRecovery(), "soft reset starts recovery");
+
+    fakeUs = 100000;
+    check(!driver.serviceRecovery(), "BMX160 recovery continues after chip ID check");
+    check(Wire.getRegister(0x40) == 0x28, "accelerometer ODR is set to 100 Hz");
+    check(Wire.getRegister(0x41) == 0x05, "accelerometer range is set to ±4g");
+    check(Wire.getRegister(0x42) == 0x29, "gyroscope configuration is written");
+    check(Wire.getRegister(0x43) == 0x02, "gyroscope range is written");
+
+    fakeUs += 5000;
+    check(!driver.serviceRecovery(), "gyroscope startup delay is respected");
+    fakeUs += 85000;
+    check(driver.serviceRecovery(), "BMX160 recovery completes");
+
+    Wire.setRegister(0x1B, 0x00);
+    ImuHardwareSample notReadySample{};
+    check(!driver.read(notReadySample), "sample is rejected when accel/gyro data-ready bits are clear");
+
+    Wire.setRegister(0x1B, 0xC0);
+    Wire.setRegister(0x16, 0x00);
+    Wire.setRegister(0x17, 0x20);
+    ImuHardwareSample sample{};
+    check(driver.read(sample), "ready BMX160 sample is read");
+    check(sample.accelG[2] > 0.99f && sample.accelG[2] < 1.01f,
+          "8192 accelerometer counts convert to approximately 1g");
+    check(sample.rawAccelCounts[2] == 8192, "8192 signed Z-axis accelerometer counts are retained");
+
+    Wire.setRegister(0x17, 0x40);
+    check(driver.read(sample), "ready BMX160 2g sample is read");
+    check(sample.accelG[2] > 1.99f && sample.accelG[2] < 2.01f,
+          "16384 accelerometer counts convert to approximately 2g");
+    check(sample.rawAccelCounts[2] == 16384,
+          "16384 signed Z-axis accelerometer counts are retained");
+
+    check(driver.prepareSleep(), "BMX160 can enter suspend");
+    check(Wire.commandCount(0x10) == 1, "accelerometer enters suspend");
+    check(Wire.commandCount(0x14) == 1, "gyroscope enters suspend");
+    check(Wire.commandCount(0x18) == 1, "magnetometer enters suspend");
+    Wire.failNextTransmission();
+    check(!driver.prepareSleep(), "IMU suspend reports an I2C failure");
+    check(Wire.commandCount(0x14) == 1, "IMU suspend stops after the first failed command");
+}

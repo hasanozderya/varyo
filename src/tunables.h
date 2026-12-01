@@ -2,12 +2,8 @@
 #include <Arduino.h>
 #include <freertos/FreeRTOS.h>
 
-// Runtime-adjustable tuning parameters. tuning_defaults.h values
-// namespaces remain the compile-time DEFAULTS used to seed this store at
-// startup; from then on, the web task can override individual fields
-// live (e.g. while bench-testing) without a reflash. Protected by a
-// spinlock since this is a small POD struct copy — read once per vario
-// tick on Core 0, written occasionally from the Core-1 web task.
+// The fixed filter and audio thresholds come from tuning_defaults.h.
+// Other settings are runtime-adjustable. Reads are protected by a spinlock.
 struct FusionParams {
     float compFilterAlpha;
     float kfAccelVar;
@@ -21,9 +17,9 @@ struct AudioParams {
     float climbDeadbandMps;
     float climbMaxMps;
     float sinkAlarmMps;
-    int   toneMinHz;
-    int   toneMaxHz;
-    int   sinkToneHz;
+    int toneMinHz;
+    int toneMaxHz;
+    int sinkToneHz;
     float strongSinkMps = -5.0f;
     float hysteresisMps = 0.05f;
     int volume = 100;
@@ -37,14 +33,19 @@ struct AudioParams {
 
 struct Tunables {
     FusionParams fusion;
-    AudioParams  audio;
+    AudioParams audio;
 };
 
 namespace TunablesStore {
-    bool validFusion(const FusionParams& f);
-    bool validAudio(const AudioParams& a);
-    bool storageReady();
-    void init();                              // seed with compile-time defaults
-    Tunables read();
-    bool write(const Tunables& settings);
-}
+bool validFusion(const FusionParams& f);
+bool validAudio(const AudioParams& a);
+bool fixedTuning(const Tunables& settings);
+bool strongSinkDisabledOnLoad();
+bool storageReady();
+void init(); // seed with compile-time defaults
+Tunables read();
+bool imuFusionEnabled();
+bool setImuFusionEnabled(bool enabled);
+bool write(const Tunables& settings);
+bool write(const Tunables& settings, bool imuEnabled);
+} // namespace TunablesStore

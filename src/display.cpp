@@ -1,31 +1,65 @@
 #include "display.h"
+
 #include "config.h"
-#include "shared_state.h"
 #include "remote_id_store.h"
+#include "shared_state.h"
+
 #include <SPI.h>
 #if VARIO_DISPLAY_TYPE == DISPLAY_ST7565R_SPI
-#include <U8g2lib.h>
+    #include <U8g2lib.h>
 #else
-#include <Adafruit_GFX.h>
-#include <Adafruit_ILI9341.h>
+    #include <Adafruit_GFX.h>
+    #include <Adafruit_ILI9341.h>
 #endif
-#include <string.h>
 #include <math.h>
+#include <string.h>
 
 namespace {
 #if VARIO_DISPLAY_TYPE == DISPLAY_ST7565R_SPI
-    U8G2_ST7565_ERC12864_F_4W_HW_SPI st7565(
-        U8G2_R3, Pins::DISPLAY_CS, Pins::DISPLAY_DC, Pins::DISPLAY_RST);
+U8G2_ST7565_ERC12864_ALT_F_4W_HW_SPI st7565(U8G2_R1, Pins::DISPLAY_CS, Pins::DISPLAY_DC,
+                                            Pins::DISPLAY_RST);
+
+const uint8_t GPS_ICON_8X8[] PROGMEM = {
+    0b00000011, 0b00000100, 0b00101000, 0b00111000, 0b00110000, 0b00010000, 0b01000000, 0b10000000,
+};
+const uint8_t BLUETOOTH_ICON_8X8[] PROGMEM = {
+    0b00010000, 0b00011000, 0b01010100, 0b00110010, 0b00110010, 0b01010100, 0b00011000, 0b00010000,
+};
 #else
-    Adafruit_ILI9341 tft(Pins::DISPLAY_CS, Pins::DISPLAY_DC, Pins::DISPLAY_RST);
-#endif
+Adafruit_ILI9341 tft(Pins::DISPLAY_CS, Pins::DISPLAY_DC, Pins::DISPLAY_RST);
+
+void drawGpsIcon(int color) {
+    tft.drawLine(280, 20, 286, 14, color);
+    tft.drawLine(286, 14, 286, 9, color);
+    tft.drawLine(286, 9, 281, 9, color);
+    tft.drawLine(274, 14, 280, 20, color);
+    tft.drawLine(276, 10, 282, 16, color);
+    tft.drawLine(278, 8, 284, 14, color);
 }
+
+void drawBluetoothIcon(int color) {
+    tft.drawLine(300, 8, 300, 22, color);
+    tft.drawLine(300, 8, 306, 12, color);
+    tft.drawLine(306, 12, 300, 15, color);
+    tft.drawLine(300, 15, 306, 18, color);
+    tft.drawLine(306, 18, 300, 22, color);
+    tft.drawLine(300, 8, 294, 12, color);
+    tft.drawLine(294, 12, 300, 15, color);
+    tft.drawLine(300, 15, 294, 18, color);
+    tft.drawLine(294, 18, 300, 22, color);
+}
+#endif
+
+bool statusIconVisible(bool active) {
+    return active || (millis() % 1000UL) < 500UL;
+}
+} // namespace
 
 bool Display::begin() {
 #if VARIO_DISPLAY_TYPE == DISPLAY_ST7565R_SPI
     SPI.begin(Pins::SPI_SCK, Pins::SPI_MISO, Pins::SPI_MOSI, Pins::DISPLAY_CS);
     st7565.begin();
-    st7565.setContrast(0x70);
+    st7565.setContrast(64);
     st7565.clearBuffer();
     st7565.sendBuffer();
     available_ = true;
@@ -55,8 +89,16 @@ bool Display::begin() {
 #endif
 }
 
+#if VARIO_DISPLAY_TYPE == DISPLAY_ST7565R_SPI
+void Display::setSleep(bool sleeping) {
+    if (available_)
+        st7565.setPowerSave(sleeping ? 1 : 0);
+}
+#endif
+
 void Display::render(const VarioState& s, const GpsState& gps) {
-    if (!available_) return;
+    if (!available_)
+        return;
 
 #if VARIO_DISPLAY_TYPE == DISPLAY_ST7565R_SPI
     char buf[32];
@@ -65,15 +107,17 @@ void Display::render(const VarioState& s, const GpsState& gps) {
     st7565.clearBuffer();
     st7565.setFont(u8g2_font_6x10_tf);
 
-    const char* status = !s.baroOk ? "ERR" : !s.outputReady ? "WAIT" :
-                         s.imuFusionActive ? "FUS" : "BARO";
-#if VARIO_ENABLE_GPS != 0
-    snprintf(buf, sizeof(buf), "%s S:%u", status, (unsigned)gps.satellites);
-#else
+    const char* status = !s.baroOk           ? "ERR"
+                         : !s.outputReady    ? "WAIT"
+                         : s.imuFusionActive ? "FUSION"
+                                             : "BARO";
     snprintf(buf, sizeof(buf), "%s", status);
-#endif
     st7565.drawStr(0, 9, buf);
     st7565.drawHLine(0, 12, 64);
+    if (statusIconVisible(gps.fix))
+        st7565.drawXBM(44, 1, 8, 8, GPS_ICON_8X8);
+    if (statusIconVisible(link.connected))
+        st7565.drawXBM(55, 1, 8, 8, BLUETOOTH_ICON_8X8);
 
     st7565.setFont(u8g2_font_10x20_tf);
     snprintf(buf, sizeof(buf), "%+.1f", s.outputReady ? s.climbRateMps : 0.0f);
@@ -82,30 +126,25 @@ void Display::render(const VarioState& s, const GpsState& gps) {
     st7565.drawStr(46, 34, "m/s");
 
     st7565.drawFrame(0, 38, 64, 15);
-    snprintf(buf, sizeof(buf), "ALT%.0fm", s.baroOk ? s.altitudeM : 0.0f);
-    st7565.drawStr(3, 49, s.baroOk ? buf : "ALT --");
+    snprintf(buf, sizeof(buf), "ALT:%.0fm", s.baroOk ? s.altitudeM : 0.0f);
+    st7565.drawStr(3, 49, s.baroOk ? buf : "ALT:--");
 
-#if VARIO_ENABLE_GPS != 0
-    snprintf(buf, sizeof(buf), "GPS%.0fm", gps.altitudeValid ? gps.altitudeM : 0.0f);
-    st7565.drawStr(0, 61, gps.altitudeValid ? buf : "GPS --");
-    snprintf(buf, sizeof(buf), "SPD %.1f", gps.motionValid ? gps.speedMps : 0.0f);
-    st7565.drawStr(0, 74, gps.motionValid ? buf : "SPD --");
-    snprintf(buf, sizeof(buf), "HDG %.0f", gps.motionValid ? gps.courseDeg : 0.0f);
-    st7565.drawStr(0, 87, gps.motionValid ? buf : "HDG --");
-#else
-    st7565.drawStr(0, 61, "GPS OFF");
-    st7565.drawStr(0, 74, "SPD --");
-    st7565.drawStr(0, 87, "HDG --");
-#endif
+    snprintf(buf, sizeof(buf), "GPS:%.0fm", gps.altitudeValid ? gps.altitudeM : 0.0f);
+    st7565.drawStr(0, 61, gps.altitudeValid ? buf : "GPS:--");
+    snprintf(buf, sizeof(buf), "SPD:%.1f", gps.motionValid ? gps.speedMps : 0.0f);
+    st7565.drawStr(0, 74, gps.motionValid ? buf : "SPD:--");
+    snprintf(buf, sizeof(buf), "HDG:%.0f", gps.motionValid ? gps.courseDeg : 0.0f);
+    st7565.drawStr(0, 87, gps.motionValid ? buf : "HDG:--");
 
-    const char* mode = s.flightMode == 1 ? "GND" :
-                       s.flightMode == 2 ? "FLY" :
-                       s.flightMode == 3 ? "LND" : "UNK";
-    const char* bt = !link.connected ? "OFF" :
-                     link.pairing ? "PAIR" :
-                     link.authenticated ? "LOCK" : "OPEN";
-    snprintf(buf, sizeof(buf), "P%.0f/R%.0f",
-             isfinite(s.pitchDeg) ? s.pitchDeg : 0.0f,
+    const char* mode = s.flightMode == 1   ? "GND"
+                       : s.flightMode == 2 ? "FLY"
+                       : s.flightMode == 3 ? "LND"
+                                           : "UNK";
+    const char* bt = !link.connected      ? "OFF"
+                     : link.pairing       ? "PAIR"
+                     : link.authenticated ? "LOCK"
+                                          : "OPEN";
+    snprintf(buf, sizeof(buf), "P%.0f/R%.0f", isfinite(s.pitchDeg) ? s.pitchDeg : 0.0f,
              isfinite(s.rollDeg) ? s.rollDeg : 0.0f);
     st7565.drawStr(0, 102, buf);
     snprintf(buf, sizeof(buf), "%s %s", mode, bt);
@@ -118,13 +157,13 @@ void Display::render(const VarioState& s, const GpsState& gps) {
 
     // Modern color scheme
     const uint16_t bgDark = 0x0000;
-    const uint16_t bgPanel = 0x0841;  // Dark blue-grey
-    const uint16_t bgPanel2 = 0x1082; // Lighter blue-grey
-    const uint16_t colorPrimary = 0x07FF;    // Cyan
-    const uint16_t colorSuccess = 0x07E0;    // Green
-    const uint16_t colorInfo = 0x001F;        // Blue
-    const uint16_t colorText = 0xFFFF;        // White
-    const uint16_t colorTextDim = 0x7BEF;     // Light grey
+    const uint16_t bgPanel = 0x0841;      // Dark blue-grey
+    const uint16_t bgPanel2 = 0x1082;     // Lighter blue-grey
+    const uint16_t colorPrimary = 0x07FF; // Cyan
+    const uint16_t colorSuccess = 0x07E0; // Green
+    const uint16_t colorInfo = 0x001F;    // Blue
+    const uint16_t colorText = 0xFFFF;    // White
+    const uint16_t colorTextDim = 0x7BEF; // Light grey
 
     if (firstFrame_) {
         tft.fillScreen(bgDark);
@@ -159,16 +198,18 @@ void Display::render(const VarioState& s, const GpsState& gps) {
     // Header - Status and satellites
     tft.setTextColor(colorPrimary, bgPanel);
     tft.setTextSize(2);
-    const char* status = !s.baroOk ? "SENSOR ERR" : !s.outputReady ? "CALIBRATING" :
-                         s.imuFusionActive ? "FUSION ACTIVE" : "BARO ONLY";
+    const char* status = !s.baroOk           ? "SENSOR ERR"
+                         : !s.outputReady    ? "CALIBRATING"
+                         : s.imuFusionActive ? "FUSION ACTIVE"
+                                             : "BARO ONLY";
     if (link.connected && link.pairing) {
         snprintf(buf, sizeof(buf), "PAIR PIN %06lu", (unsigned long)link.passkey);
     } else {
-#if VARIO_ENABLE_GPS != 0
+    #if VARIO_ENABLE_GPS != 0
         snprintf(buf, sizeof(buf), "%s SAT:%u", status, gps.satellites);
-#else
+    #else
         snprintf(buf, sizeof(buf), "%s", status);
-#endif
+    #endif
     }
     if (strcmp(buf, lastHeader_) != 0) {
         tft.fillRect(12, 12, 296, 20, bgPanel);
@@ -177,12 +218,17 @@ void Display::render(const VarioState& s, const GpsState& gps) {
         strncpy(lastHeader_, buf, sizeof(lastHeader_) - 1);
         lastHeader_[sizeof(lastHeader_) - 1] = '\0';
     }
+    tft.fillRect(272, 8, 36, 18, bgPanel);
+    if (statusIconVisible(gps.fix))
+        drawGpsIcon(colorPrimary);
+    if (statusIconVisible(link.connected))
+        drawBluetoothIcon(colorPrimary);
 
     // Main vario display with gauge
     if (s.outputReady && isfinite(s.climbRateMps)) {
         lastVarioValue_ = s.climbRateMps;
         const uint32_t now = millis();
-        if (now - lastGaugeUpdate_ > 100) {  // Update gauge every 100ms
+        if (now - lastGaugeUpdate_ > 100) { // Update gauge every 100ms
             drawVarioGauge(s.climbRateMps);
             lastGaugeUpdate_ = now;
         }
@@ -219,7 +265,7 @@ void Display::render(const VarioState& s, const GpsState& gps) {
     if (s.baroOk && s.outputReady && isfinite(s.altitudeM)) {
         tft.setTextColor(colorSuccess, bgPanel);
         tft.setTextSize(2);
-        snprintf(buf, sizeof(buf), "ALT %.0fm", s.altitudeM);
+        snprintf(buf, sizeof(buf), "ALT: %.0fm", s.altitudeM);
         if (strcmp(buf, lastAlt_) != 0) {
             tft.fillRect(12, 176, 136, 16, bgPanel);
             tft.setCursor(12, 176);
@@ -233,7 +279,7 @@ void Display::render(const VarioState& s, const GpsState& gps) {
         tft.setTextSize(2);
         tft.fillRect(12, 176, 136, 16, bgPanel);
         tft.setCursor(12, 176);
-        tft.print("ALT --");
+        tft.print("ALT: --");
         tft.fillRect(12, 198, 136, 8, bgPanel);
         lastAlt_[0] = '\0';
     }
@@ -241,35 +287,40 @@ void Display::render(const VarioState& s, const GpsState& gps) {
     // GPS info
     tft.setTextColor(colorInfo, bgPanel);
     tft.setTextSize(1);
-#if VARIO_ENABLE_GPS != 0
-    if (gps.fix && gps.motionValid && isfinite(gps.speedMps)) {
-        snprintf(buf, sizeof(buf), "SPD %.1fkm/h", gps.speedMps * 3.6);
+    if (gps.fix && gps.altitudeValid && isfinite(gps.altitudeM)) {
+        snprintf(buf, sizeof(buf), "GPS: %.0fm", gps.altitudeM);
     } else {
-        snprintf(buf, sizeof(buf), "SPD --");
+        snprintf(buf, sizeof(buf), "GPS: --");
     }
-#else
-    snprintf(buf, sizeof(buf), "SPD --");
-#endif
+    if (strcmp(buf, lastGps_) != 0) {
+        tft.fillRect(174, 172, 134, 12, bgPanel);
+        tft.setCursor(174, 174);
+        tft.print(buf);
+        strncpy(lastGps_, buf, sizeof(lastGps_) - 1);
+        lastGps_[sizeof(lastGps_) - 1] = '\0';
+    }
+
+    if (gps.fix && gps.motionValid && isfinite(gps.speedMps)) {
+        snprintf(buf, sizeof(buf), "SPD: %.1fkm/h", gps.speedMps * 3.6);
+    } else {
+        snprintf(buf, sizeof(buf), "SPD: --");
+    }
     if (strcmp(buf, lastSpeed_) != 0) {
-        tft.fillRect(174, 176, 134, 16, bgPanel);
-        tft.setCursor(174, 176);
+        tft.fillRect(174, 184, 134, 12, bgPanel);
+        tft.setCursor(174, 186);
         tft.print(buf);
         strncpy(lastSpeed_, buf, sizeof(lastSpeed_) - 1);
         lastSpeed_[sizeof(lastSpeed_) - 1] = '\0';
     }
 
-#if VARIO_ENABLE_GPS != 0
     if (gps.fix && gps.motionValid && isfinite(gps.courseDeg)) {
-        snprintf(buf, sizeof(buf), "HDG %.0f deg", gps.courseDeg);
+        snprintf(buf, sizeof(buf), "HDG: %.0f deg", gps.courseDeg);
     } else {
-        snprintf(buf, sizeof(buf), "HDG --");
+        snprintf(buf, sizeof(buf), "HDG: --");
     }
-#else
-    snprintf(buf, sizeof(buf), "HDG --");
-#endif
     if (strcmp(buf, lastCourse_) != 0) {
-        tft.fillRect(174, 194, 134, 16, bgPanel);
-        tft.setCursor(174, 194);
+        tft.fillRect(174, 196, 134, 12, bgPanel);
+        tft.setCursor(174, 198);
         tft.print(buf);
         strncpy(lastCourse_, buf, sizeof(lastCourse_) - 1);
         lastCourse_[sizeof(lastCourse_) - 1] = '\0';
@@ -278,9 +329,10 @@ void Display::render(const VarioState& s, const GpsState& gps) {
     // Compact footer stays inside the 320x240 panel.
     tft.setTextColor(colorTextDim, bgPanel);
     tft.setTextSize(2);
-    const char* modeStr = s.flightMode == 1 ? "GROUND" :
-                          s.flightMode == 2 ? "FLYING" :
-                          s.flightMode == 3 ? "LANDED" : "UNKNOWN";
+    const char* modeStr = s.flightMode == 1   ? "GROUND"
+                          : s.flightMode == 2 ? "FLYING"
+                          : s.flightMode == 3 ? "LANDED"
+                                              : "UNKNOWN";
     if (s.imuOk && isfinite(s.pitchDeg) && isfinite(s.rollDeg)) {
         snprintf(buf, sizeof(buf), "%s P:%+.0f R:%+.0f", modeStr, s.pitchDeg, s.rollDeg);
     } else {
@@ -294,8 +346,10 @@ void Display::render(const VarioState& s, const GpsState& gps) {
         strncpy(lastStatus_, buf, sizeof(lastStatus_) - 1);
         lastStatus_[sizeof(lastStatus_) - 1] = '\0';
     }
-    const char* bt = !link.connected ? "BT OFF" :
-        link.pairing ? "BT PAIR" : link.authenticated ? "BT LOCK" : "BT OPEN";
+    const char* bt = !link.connected      ? "BT OFF"
+                     : link.pairing       ? "BT PAIR"
+                     : link.authenticated ? "BT LOCK"
+                                          : "BT OPEN";
     if (strcmp(bt, lastBt_) != 0) {
         tft.setTextColor(link.connected ? colorSuccess : colorTextDim, bgPanel);
         tft.fillRect(224, 222, 84, 10, bgPanel);
@@ -305,17 +359,21 @@ void Display::render(const VarioState& s, const GpsState& gps) {
         lastBt_[sizeof(lastBt_) - 1] = '\0';
     }
 
-    const auto rid=RemoteIdStore::status();
-    const auto ridSettings=RemoteIdStore::settings();
+    const auto rid = RemoteIdStore::status();
+    const auto ridSettings = RemoteIdStore::settings();
     tft.setTextSize(1);
-    tft.setTextColor(rid.nearby?0xF800:colorTextDim,bgPanel);
-    tft.fillRect(150,132,158,18,bgPanel);
-    tft.setCursor(150,132);
-    if(ridSettings.receive || ridSettings.transmit) {
-        if(rid.nearestM>=0 && rid.nearestM<1000)
-            snprintf(buf,sizeof(buf),"RID:%u %.0fm%s%s",rid.targets,rid.nearestM,rid.nearby?" !":"",rid.broadcasting?" TX":"");
-        else snprintf(buf,sizeof(buf),"RID:%u%s%s",rid.targets,rid.nearby?" !":"",rid.broadcasting?" TX":"");
-    } else snprintf(buf,sizeof(buf),"RID OFF");
+    tft.setTextColor(rid.nearby ? 0xF800 : colorTextDim, bgPanel);
+    tft.fillRect(150, 132, 158, 18, bgPanel);
+    tft.setCursor(150, 132);
+    if (ridSettings.receive || ridSettings.transmit) {
+        if (rid.nearestM >= 0 && rid.nearestM < 1000)
+            snprintf(buf, sizeof(buf), "RID:%u %.0fm%s%s", rid.targets, rid.nearestM,
+                     rid.nearby ? " !" : "", rid.broadcasting ? " TX" : "");
+        else
+            snprintf(buf, sizeof(buf), "RID:%u%s%s", rid.targets, rid.nearby ? " !" : "",
+                     rid.broadcasting ? " TX" : "");
+    } else
+        snprintf(buf, sizeof(buf), "RID OFF");
     tft.print(buf);
     nextChunk_ = 0;
 #endif
@@ -332,11 +390,16 @@ void Display::drawVarioGauge(float varioMps) {
 
     // Determine color based on vario value
     uint16_t color;
-    if (varioMps > 2.0) color = 0x07E0;      // Green (strong lift)
-    else if (varioMps > 0.5) color = 0x07FF;  // Cyan (weak lift)
-    else if (varioMps > -0.5) color = 0xFFFF; // White (neutral)
-    else if (varioMps > -2.0) color = 0xFFE0; // Yellow (weak sink)
-    else color = 0xF800;                       // Red (strong sink)
+    if (varioMps > 2.0)
+        color = 0x07E0; // Green (strong lift)
+    else if (varioMps > 0.5)
+        color = 0x07FF; // Cyan (weak lift)
+    else if (varioMps > -0.5)
+        color = 0xFFFF; // White (neutral)
+    else if (varioMps > -2.0)
+        color = 0xFFE0; // Yellow (weak sink)
+    else
+        color = 0xF800; // Red (strong sink)
 
     // Draw gauge arc
     const int startAngle = 135;
@@ -399,6 +462,7 @@ void Display::drawAltitudeBar(float altitudeM) {
 #endif
 
 void Display::service() {
-    if (!available_) return;
+    if (!available_)
+        return;
     nextChunk_ = 0;
 }

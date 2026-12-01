@@ -1,0 +1,143 @@
+#include "remote_id.h"
+#include "remote_id_store.h"
+#include "vendor/opendroneid/opendroneid.h"
+#include "ble_commands.h"
+#include "Preferences.h"
+#include <cmath>
+#include <cstring>
+#include <vector>
+#include <string>
+extern void check(bool, const char*);
+extern bool failStorage, failReadback;
+namespace {
+std::vector<uint8_t> ad(const ODID_Message_encoded& msg) {
+    std::vector<uint8_t> bytes{30,0x16,0xFA,0xFF,0x0D,1};
+    bytes.insert(bytes.end(),msg.rawData,msg.rawData+25); return bytes;
+}
+}
+void runRemoteIdChecks() {
+    using namespace RemoteId;
+    const uint8_t address[6]={1,2,3,4,5,6};
+    Tracker tracker;
+    ODID_BasicID_data id{}; odid_initBasicIDData(&id);
+    id.IDType=ODID_IDTYPE_SERIAL_NUMBER; id.UAType=ODID_UATYPE_HELICOPTER_OR_MULTIROTOR;
+    strcpy(id.UASID,"TEST-DRONE-001");
+    ODID_Message_encoded basic{}; encodeBasicIDMessage(&basic.basicId,&id);
+    auto basicAd=ad(basic);
+    check(tracker.ingest(address,0,-60,basicAd.data(),basicAd.size(),1000),"decode published Basic ID");
+    check(tracker.at(0,1000) && tracker.at(0,1000)->identified &&
+        !memcmp(tracker.at(0,1000)->id,"TEST-DRONE-001",14),"preserve remote serial ID");
+    check(!validPosition(*tracker.at(0,1000),1000),"identity alone is not a position");
+    ODID_Location_data loc; odid_initLocationData(&loc);
+    loc.Latitude=38.0; loc.Longitude=29.0; loc.AltitudeBaro=100;
+    loc.AltitudeGeo=130; loc.Height=40; loc.TimeStamp=100; loc.Status=ODID_STATUS_AIRBORNE;
+    loc.Direction=90; loc.SpeedHorizontal=5;
+    ODID_Message_encoded location{}; encodeLocationMessage(&location.location,&loc);
+    auto locationAd=ad(location);
+    check(tracker.ingest(address,0,-55,locationAd.data(),31,1200,100),"decode position with matching UTC");
+    auto target=*tracker.at(0,1200);
+    check(validPosition(target,1200) && fabs(target.latitude-38)<1e-6 && target.baroM==100 &&
+        target.geoM==130 && target.heightM==40,"keep pressure, ellipsoid and relative height separate");
+    check(!tracker.ingest(address,0,-50,locationAd.data(),30,1400),"reject truncated advertisement");
+    auto invalid=locationAd; invalid[0]=255;
+    check(!tracker.ingest(address,0,-50,invalid.data(),31,1400),"reject oversized TLV");
+    invalid=locationAd; invalid[4]=0x01;
+    check(!tracker.ingest(address,0,-50,invalid.data(),31,1400),"ignore unrelated service application");
+    invalid=locationAd; invalid[6]=(invalid[6]&0xf0)|15;
+    check(!tracker.ingest(address,0,-50,invalid.data(),31,1400),"reject unknown protocol version");
+    invalid=locationAd; invalid.push_back(5); invalid.push_back(1);
+    check(!tracker.ingest(address,0,-50,invalid.data(),invalid.size(),1400),"malformed trailing field cannot partly update target");
+    check(!tracker.ingest(address,0,-50,locationAd.data(),31,1500,120),"reject old location timestamp");
+    check(!tracker.ingest(address,0,-50,locationAd.data(),31,1500,90),"reject future location timestamp");
+    check(tracker.ingest(address,0,-50,locationAd.data(),31,9000,100),"repeated radio frames may update signal");
+    check(!validPosition(*tracker.at(0,11200),11200),"replayed timestamp does not keep an old location fresh");
+    tracker.expire(39000);
+    check(!tracker.at(0,39000),"expire identity after radio disappearance");
+    const uint32_t wrapped=0xFFFFFF00;
+    tracker.ingest(address,0,-50,locationAd.data(),31,wrapped);
+    check(validPosition(*tracker.at(0,20),20),"location age survives millis wrap");
+    check(!validPosition(*tracker.at(0,11000),11000),"location TTL expires across wrap");
+    tracker.clear();
+    for(int i=0;i<30;++i) { uint8_t a[6]={0,0,0,0,0,(uint8_t)i};
+        tracker.ingest(a,0,-60,locationAd.data(),31,1000+i); }
+    size_t count=0; for(size_t i=0;i<MAX_TARGETS;++i) if(tracker.at(i,1100)) ++count;
+    check(count==MAX_TARGETS,"receiver memory remains bounded in dense traffic");
+    check(!tracker.at(MAX_TARGETS,1100),"reject slot beyond fixed target capacity");
+    std::vector<uint8_t> packed{0,0x16,0xFA,0xFF,0x0D,1,0xf2,25,2};
+    packed.insert(packed.end(),basic.rawData,basic.rawData+25);
+    packed.insert(packed.end(),location.rawData,location.rawData+25); packed[0]=(uint8_t)(packed.size()-1);
+    tracker.clear();
+    check(tracker.ingest(address,0,-60,packed.data(),packed.size(),1000),"decode bounded message pack");
+    check(tracker.at(0,1000)->identified && validPosition(*tracker.at(0,1000),1000),"pack assembles identity and location together");
+    auto malformed=packed; malformed[8]=9;
+    check(!tracker.ingest(address,0,-60,malformed.data(),malformed.size(),1000),"reject lying message count");
+    malformed=packed; malformed[34]=0xff; tracker.clear();
+    check(!tracker.ingest(address,0,-60,malformed.data(),malformed.size(),1000) && !tracker.at(0,1000),
+        "bad packed message does not publish partial identity");
+    GpsState gps{}; gps.fix=true; gps.latitude=38; gps.longitude=29; gps.fixMs=1000;
+    VarioState vario{}; vario.outputReady=vario.baroOk=true;
+    vario.pressurePa=101325; vario.updatedMs=vario.baroSampleMs=1000; vario.flightMode=2;
+    Settings settings; double horizontal; float vertical;
+    check(nearby(target,gps,vario,settings,1200,horizontal,vertical) && fabs(vertical-100)<.01,
+        "nearby warning uses same pressure altitude reference");
+    vario.altitudeM=9000;
+    check(nearby(target,gps,vario,settings,1200,horizontal,vertical),"QNH calibration cannot change pressure separation");
+    target.baroM=500;
+    check(!nearby(target,gps,vario,settings,1200,horizontal,vertical),"no warning outside vertical band");
+    target.baroM=-1000; target.heightM=0;
+    check(!nearby(target,gps,vario,settings,1200,horizontal,vertical),"unknown reference never uses relative height for warning");
+    target.baroM=100; target.status=1;
+    check(!nearby(target,gps,vario,settings,1200,horizontal,vertical),"ground traffic is not an airborne proximity warning");
+    target.status=2; gps.fix=false;
+    check(!nearby(target,gps,vario,settings,1200,horizontal,vertical),"no warning without our valid GPS");
+    gps.fix=true; settings.proximityAlerts=false;
+    check(!nearby(target,gps,vario,settings,1200,horizontal,vertical),"warning switch keeps reception independent");
+    uint8_t sid[20]={225,1,2,3,4}, bytes[31];
+    settings.proximityAlerts=true;
+    check(advertisement(0,3,sid,6,gps,vario,1200,bytes),"encode experimental crewed glider Basic ID");
+    check(bytes[0]==30 && bytes[1]==0x16 && bytes[2]==0xfa && bytes[3]==0xff && bytes[4]==0x0d,
+        "broadcast matches standard BLE service envelope");
+    ODID_Message_encoded msg{}; memcpy(msg.rawData,bytes+6,25); ODID_BasicID_data decoded{};
+    check(decodeBasicIDMessage(&decoded,&msg.basicId)==ODID_SUCCESS && decoded.UAType==ODID_UATYPE_GLIDER &&
+        decoded.IDType==ODID_IDTYPE_SPECIFIC_SESSION_ID && (uint8_t)decoded.UASID[0]==225,
+        "own broadcast uses private session namespace rather than invented certified drone identity");
+    check(advertisement(1,4,sid,6,gps,vario,1200,bytes),"encode own current location");
+    memcpy(msg.rawData,bytes+6,25); ODID_Location_data decodedLoc{};
+    decodeLocationMessage(&decodedLoc,&msg.location);
+    check(decodedLoc.AltitudeBaro==0 && decodedLoc.AltitudeGeo==-1000 && decodedLoc.Height==-1000,
+        "MSL is not silently emitted as ellipsoid or relative height");
+    gps.altitudeValid=gps.geoidValid=true; gps.altitudeM=100; gps.geoidSeparationM=30;
+    gps.altitudeMs=gps.geoidMs=1000;
+    advertisement(1,5,sid,6,gps,vario,1200,bytes); memcpy(msg.rawData,bytes+6,25);
+    decodeLocationMessage(&decodedLoc,&msg.location);
+    check(decodedLoc.AltitudeGeo==130,"GGA MSL plus geoid yields WGS84 ellipsoid height");
+    check(!advertisement(1,6,sid,6,gps,vario,4000,bytes),"lost GPS stops own broadcast");
+    gps.fixMs=4000; gps.latitude=NAN;
+    check(!advertisement(1,6,sid,6,gps,vario,4000,bytes),"nonfinite own coordinates cannot be published");
+    gps.latitude=38;
+    check(advertisement(2,1,sid,6,gps,vario,4000,bytes),"encode own crewed-aircraft description");
+    memcpy(msg.rawData,bytes+6,25); ODID_SelfID_data self{}; decodeSelfIDMessage(&self,&msg.selfId);
+    check(std::string(self.Desc)=="CREWED PARAGLIDER","own description explicitly identifies a manned paraglider");
+    uint8_t record[RECORD_BYTES], frame[20]; encodeRecord(target,1200,record);
+    encodeFrame(record,2,65535,4,frame);
+    check(frame[0]==1 && frame[1]==2 && frame[2]==255 && frame[3]==255 && frame[4]==4 && frame[5]==5 &&
+        !memcmp(frame+6,record+56,14),"GATT frame stays at 20 bytes and identifies one consistent record");
+    failStorage=failReadback=false; RemoteIdStore::init();
+    check(RemoteIdStore::settings().receive && !RemoteIdStore::settings().transmit,"new devices receive but never broadcast by default");
+    const auto before=RemoteIdStore::settings(); settings.transmit=true;
+    failStorage=true;
+    check(!RemoteIdStore::write(settings) && !RemoteIdStore::settings().transmit,"failed persistence cannot turn on position broadcasting");
+    failStorage=false; failReadback=true;
+    check(!RemoteIdStore::write(settings) && !RemoteIdStore::settings().transmit,"missing readback cannot turn on broadcasting");
+    failReadback=false;
+    check(RemoteIdStore::write(settings),"verified Remote ID settings persist");
+    RemoteIdStore::init(); check(!RemoteIdStore::settings().transmit,"reset requires explicit rearming of own location broadcast");
+    fakeNvs["remoteId"][2]^=1; RemoteIdStore::init();
+    check(!RemoteIdStore::settings().transmit,"corrupt settings safely disable own transmission");
+    auto reply=executeBleCommand("{\"id\":1,\"cmd\":\"setRemoteId\",\"params\":{\"verticalM\":0}}");
+    check(std::string(reply.c_str()).find("invalid_settings")!=std::string::npos,"reject unsafe Remote ID thresholds");
+    reply=executeBleCommand("{\"id\":2,\"cmd\":\"setRemoteId\",\"params\":{\"receive\":false}}");
+    check(std::string(reply.c_str()).find("\"ok\":true")!=std::string::npos && !RemoteIdStore::settings().receive,
+        "Remote ID receive switch applies independently through authenticated commands");
+    RemoteIdStore::write(before);
+}

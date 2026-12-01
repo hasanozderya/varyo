@@ -31,6 +31,7 @@ Varsayılan: ESP32-S3-DevKitC-1, 4 MB flash, MS5607 ve MPU6050. Alternatif sens�
 | 10 / 11 / 12 / 13 | ILI9341 CS / DC / RST / arka ışık |
 | 1 / 2 / 3 | SPI SCK / MOSI / MISO |
 | 4 / 5 / 6 | MAX98357A DATA / BCLK / WS |
+| 7 | Uyku/uyandırma butonu: GPIO7 ile GND arasında normalde açık buton |
 
 esp32-s3-devkitc-1 derlemesi `VARIO_ENABLE_GPS=0` ayarlar; GPS, ilgili build flag değerini değiştirerek etkinleştirilebilir. GPS açıkken varsayılan RX/TX pinleri 0/1'dir ve build flag'leriyle ezilebilir.
 
@@ -41,12 +42,53 @@ tersine 90° döndürülür. Seçim ve bağlantı ayrıntıları için
 
 Batarya ADC girişi ve SD kart bağlantısı tanımlı değildir. MAX98357A hoparlörü SPK+ ve SPK- arasına bağlanır.
 
+### Butonla uyku
+
+BMX160/BMI160, BMP388/BMP390 ve ST7565R seçili ve GPS kapalıyken, cihaz
+butonu en az 3 saniye basılı tutup bırakmak, uçuş ve bilinmeyen durum dahil
+her uçuş durumunda deep sleep başlatır. **Uçuşta yanlışlıkla basılırsa cihaz
+kapanır.** Devam eden IMU kalibrasyonu iptal edilebilir; başlayan kayıtlar
+tamamlandıktan sonra uykuya geçilir. Diğer donanım seçimlerinde butonla uyku
+devre dışıdır.
+
+Uyku öncesinde ekran, sensörler ve Bluetooth kapatılır. Tekrar basmak cihazı
+yeniden başlatır ve açılış kalibrasyonu tekrarlanır. Ekran arka ışığı ayrı
+besleniyorsa ve diğer harici devreler için güç kesimi yapılmamışsa bunlar
+akım tüketmeye devam edebilir. Gerçek akım ve uyandırma fiziksel olarak
+doğrulanmalıdır. Bir sensör uyku komutuna yanıt vermezse cihaz yine uyur;
+bir sonraki açılışta seri tanı çıktısında bildirilir.
+
 ## Derleme ve doğrulama
 
 PlatformIO ortamı esp32-s3-devkitc-1; Arduino ESP32 3.3.11 / ESP-IDF 5.5.5 kullanır.
 
     python test/host/run_host_checks.py
     pio run -e esp32-s3-devkitc-1
+
+Firmware C++ kaynakları `.clang-format` ile tek tip tutulur. Proje kodunu
+biçimlendirmek veya biçim kontrolü yapmak için Visual Studio LLVM ya da
+bağımsız `clang-format` kullanılabilir:
+
+```powershell
+$clang = (Get-Command clang-format -ErrorAction SilentlyContinue).Source
+if (-not $clang) {
+  $clang = Join-Path $env:ProgramFiles `
+    'Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\clang-format.exe'
+}
+if (-not (Test-Path $clang)) {
+  throw 'clang-format bulunamadı; PATH ya da Visual Studio LLVM kurulumunu kontrol edin.'
+}
+$files = Get-ChildItem src -Recurse -File -Include *.cpp,*.h |
+  Where-Object {
+    $_.FullName -notmatch '[\\/]src[\\/](generated|vendor)[\\/]'
+  } | Select-Object -ExpandProperty FullName
+& $clang -i $files
+& $clang --dry-run --Werror $files
+```
+
+`src/generated` ve `src/vendor` bilinçli olarak kapsam dışıdır; üretilen ve
+üçüncü taraf kaynakların biçimi korunur. Format değişiklikleri davranış,
+sensör ayarı, pin veya BLE protokolü değiştirmemelidir.
 
 Host kontrolleri üretim sensör matematiği, BLE kodlayıcı/JSON komutları, ayarlar, trend/günlük, uçuş/ses yönetimi ve TFT çizimini derleyip çalıştırır. Donanım, RTOS ve NVS taklit edilir. JSON ayrıştırıcısı gerçek cJSON kaynağıdır: yerel PlatformIO ESP-IDF paketinden bulunur; başka sistemde CJSON_SOURCE_DIR ile cJSON.c ve cJSON.h dizini verilir. Windows'ta Visual Studio C++ araçları, diğer sistemlerde C++17 derleyicisi gerekir.
 

@@ -1,0 +1,2 @@
+https://github.com/opendroneid/opendroneid-core-c
+commit 6484f26545d4f012682524e2d843fab0fbdc0b34

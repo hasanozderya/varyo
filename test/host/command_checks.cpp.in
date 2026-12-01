@@ -1,0 +1,478 @@
+#include "audio_pcm.h"
+#include "ble_commands.h"
+#include "ble_protocol.h"
+#include "debug_log.h"
+#include "display.h"
+#include "firmware_info.h"
+#include "flight_state.h"
+#include "Preferences.h"
+#include "shared_state.h"
+#include "trend_buffer.h"
+#include "tunables.h"
+#include "vario/flight_session_controller.h"
+
+#include <cJSON.h>
+
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+extern void check(bool, const char*);
+extern bool near(float, float, float);
+bool failReadback = false;
+std::vector<std::string> fakeDisplayText;
+unsigned fakeDisplayBoundsErrors = 0;
+bool calibrationAccepted = true;
+bool requestGroundImuCalibration() {
+    return calibrationAccepted;
+}
+
+struct Reply {
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root;
+    explicit Reply(const char* text)
+        : root(cJSON_Parse(executeBleCommand(text).c_str()), cJSON_Delete) {
+        check(root != nullptr, "production command response is valid JSON");
+    }
+    cJSON* result() const {
+        return cJSON_GetObjectItemCaseSensitive(root.get(), "result");
+    }
+    bool ok() const {
+        return cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root.get(), "ok"));
+    }
+    bool error(const char* text) const {
+        const auto item = cJSON_GetObjectItemCaseSensitive(root.get(), "error");
+        return !ok() && cJSON_IsString(item) && strcmp(item->valuestring, text) == 0;
+    }
+};
+bool printed(const char* text) {
+    for (const auto& value : fakeDisplayText)
+        if (value == text)
+            return true;
+    return false;
+}
+
+void runFixedTuningChecks() {
+    DebugLog::init();
+    SharedState::init();
+    {
+        const auto savedNvs = fakeNvs;
+        fakeNvs.clear();
+        Preferences legacy;
+        const auto putFloat = [&](const char* key, float value) {
+            legacy.putBytes(key, &value, sizeof(value));
+        };
+        putFloat("f_alpha", .95f);
+        putFloat("f_kfA", 4.0f);
+        putFloat("f_kfAB", .02f);
+        putFloat("f_kfBaro", .5f);
+        putFloat("f_kAdapt", 1.0f);
+        putFloat("f_qnh", 995.0f);
+        putFloat("a_dead", .25f);
+        putFloat("a_cmax", 6.0f);
+        putFloat("a_sink", -1.5f);
+        TunablesStore::init();
+        const auto restored = TunablesStore::read();
+        check(near(restored.fusion.compFilterAlpha, .992f, 1e-6f) &&
+                  near(restored.fusion.kfAccelVar, .30f, 1e-6f) &&
+                  near(restored.fusion.kfAccelBiasVar, .0001f, 1e-7f) &&
+                  near(restored.fusion.kfBaroVar, .08f, 1e-6f) &&
+                  near(restored.fusion.kAdaptFactor, .5f, 1e-6f) &&
+                  near(restored.audio.climbDeadbandMps, .16f, 1e-6f) &&
+                  near(restored.audio.climbMaxMps, 5.0f, 1e-6f) &&
+                  near(restored.audio.sinkAlarmMps, -2.2f, 1e-6f) &&
+                  restored.fusion.qnhHpa == 995.0f,
+              "saved custom tuning cannot override fixed defaults and QNH is preserved");
+        Reply locked(R"({"id":31,"cmd":"setSettings","params":{"fusion":{"kfA":5,"qnh":990}}})");
+        check(locked.error("fixed_settings") &&
+                  TunablesStore::read().fusion.qnhHpa == 995.0f,
+              "attempt to change fixed tuning is rejected atomically");
+        const char* changedFields[] = {
+            R"({"id":33,"cmd":"setSettings","params":{"fusion":{"alpha":0.9}}})",
+            R"({"id":33,"cmd":"setSettings","params":{"fusion":{"kfAB":0.2}}})",
+            R"({"id":33,"cmd":"setSettings","params":{"fusion":{"kfBaro":0.9}}})",
+            R"({"id":33,"cmd":"setSettings","params":{"fusion":{"kAdapt":1}}})",
+            R"({"id":33,"cmd":"setSettings","params":{"audio":{"deadband":0.2}}})",
+            R"({"id":33,"cmd":"setSettings","params":{"audio":{"climbMax":7}}})",
+            R"({"id":33,"cmd":"setSettings","params":{"audio":{"sinkAlarm":-3}}})",
+        };
+        for (const char* command : changedFields)
+            check(Reply(command).error("fixed_settings"), "all fixed BLE tuning fields reject edits");
+        check(Reply(R"({"id":32,"cmd":"setSettings","params":{"fusion":{"alpha":0.992,"kfA":0.3,"kfAB":0.0001,"kfBaro":0.08,"kAdapt":0.5},"audio":{"deadband":0.16,"climbMax":5,"sinkAlarm":-2.2,"volume":40}}})").ok() &&
+                  TunablesStore::read().audio.volume == 40,
+              "unchanged fixed tuning from existing app allows other settings");
+        Reply readBack(R"({"id":34,"cmd":"getSettings"})");
+        auto roundTrip = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>(cJSON_CreateObject(), cJSON_Delete);
+        cJSON_AddNumberToObject(roundTrip.get(), "id", 35);
+        cJSON_AddStringToObject(roundTrip.get(), "cmd", "setSettings");
+        cJSON_AddItemToObject(roundTrip.get(), "params", cJSON_Duplicate(readBack.result(), true));
+        char* payload = cJSON_PrintUnformatted(roundTrip.get());
+        check(payload && Reply(payload).ok(), "getSettings response can be sent back unchanged");
+        cJSON_free(payload);
+        auto modified = TunablesStore::read();
+        modified.audio.sinkAlarmMps = -1;
+        check(!TunablesStore::write(modified), "direct writes cannot change fixed tuning");
+
+        struct SavedRecord {
+            Tunables value;
+            uint32_t checksum;
+        } record{};
+        record.value = restored;
+        record.value.fusion.kfAccelVar = 4;
+        record.value.audio.sinkAlarmMps = -1.5f;
+        record.value.audio.strongSinkMps = -2.0f;
+        record.value.audio.volume = 73;
+        record.checksum = 2166136261u;
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&record);
+        for (size_t i = 0; i < offsetof(SavedRecord, checksum); ++i)
+            record.checksum = (record.checksum ^ bytes[i]) * 16777619u;
+        legacy.putBytes("settings", &record, sizeof(record));
+        const uint8_t imuOff = 0;
+        legacy.putBytes("f_imuOn", &imuOff, sizeof(imuOff));
+        fakeNvs["unrelated"] = {1, 2, 3};
+        failStorage = true;
+        TunablesStore::init();
+        check(near(TunablesStore::read().fusion.kfAccelVar, .3f, 1e-6f) &&
+                  TunablesStore::read().audio.volume == 73 &&
+                  TunablesStore::read().audio.strongSinkMps == 0 &&
+                  TunablesStore::strongSinkDisabledOnLoad() &&
+                  !TunablesStore::imuFusionEnabled() && !TunablesStore::storageReady() &&
+                  fakeNvs["unrelated"] == std::vector<uint8_t>({1, 2, 3}),
+              "failed migration uses fixed values while preserving other NVS data and reports failure");
+        failStorage = false;
+        TunablesStore::init();
+        check(TunablesStore::storageReady() && TunablesStore::strongSinkDisabledOnLoad() &&
+                  TunablesStore::read().audio.volume == 73,
+              "migration can be retried after storage recovers");
+        TunablesStore::init();
+        check(TunablesStore::storageReady() && !TunablesStore::strongSinkDisabledOnLoad() &&
+                  TunablesStore::read().audio.volume == 73 &&
+                  TunablesStore::read().audio.strongSinkMps == 0,
+              "migrated settings survive the next restart");
+        fakeNvs = savedNvs;
+    }
+}
+
+void runCommandChecks() {
+    DebugLog::init();
+    SharedState::init();
+    fakeNvs.erase("f_imuOn");
+    TunablesStore::init();
+    check(TunablesStore::imuFusionEnabled(),
+          "fresh firmware enables accelerometer fusion by default");
+    fakeUs = 2000000;
+    VarioState state;
+    state.sampleSequence = 1;
+    state.updatedMs = 2000;
+    state.baroSampleMs = state.imuSampleMs = 2000;
+    state.baroOk = state.imuOk = state.outputReady = state.groundStable = true;
+    state.imuCalibrated = state.imuFusionActive = true;
+    state.altitudeM = 500;
+    state.pressurePa = 95000;
+    state.flightMode = 1;
+    SharedState::write(state);
+    {
+        Reply phoneGps(
+            R"({"id":100,"cmd":"phoneGps","params":{"latitude":37.2154,"longitude":28.3636,"altitude":1450,"speed":12.5,"course":85,"utcSeconds":1795694400}})");
+        check(phoneGps.ok(), "phone GPS update is accepted");
+        const GpsState phone = SharedState::readGps(2000);
+        check(phone.fix && phone.altitudeValid && phone.motionValid &&
+                  near((float)phone.latitude, 37.2154f, .000001f) &&
+                  near((float)phone.longitude, 28.3636f, .000001f) &&
+                  near(phone.altitudeM, 1450, .001f) && near(phone.speedMps, 12.5f, .001f) &&
+                  near(phone.courseDeg, 85, .001f) && phone.utcValid &&
+                  phone.utcSeconds == 1795694400,
+              "phone GPS values are published to production consumers");
+        check(Reply(R"({"id":101,"cmd":"phoneGps","params":{"latitude":91,"longitude":28}})")
+                  .error("invalid_gps"),
+              "out-of-range phone GPS coordinates are rejected");
+
+        GpsState onboard;
+        onboard.fix = onboard.motionValid = onboard.altitudeValid = true;
+        onboard.latitude = 38;
+        onboard.longitude = 29;
+        onboard.altitudeM = 900;
+        onboard.speedMps = 4;
+        onboard.courseDeg = 180;
+        onboard.fixMs = onboard.motionMs = onboard.altitudeMs = 2000;
+        SharedState::writeGps(onboard);
+        const GpsState selected = SharedState::readGps(2000);
+        check(near((float)selected.latitude, 38, .001f) &&
+                  near((float)selected.longitude, 29, .001f),
+              "fresh onboard GPS takes priority over phone GPS");
+        check(!SharedState::readGps(7001).fix, "phone GPS expires when updates stop");
+    }
+    {
+        Reply status(R"({"id":1,"cmd":"status"})");
+        auto result = status.result();
+        check(status.ok(), "status succeeds with production JSON implementation");
+        check(strcmp(cJSON_GetObjectItem(result, "firmware")->valuestring, FirmwareInfo::VERSION) ==
+                  0,
+              "status uses one firmware version source");
+        auto caps = cJSON_GetObjectItem(result, "capabilities");
+        check(cJSON_IsTrue(cJSON_GetObjectItem(caps, "partialSettings")) &&
+                  cJSON_GetObjectItem(caps, "telemetryBytes")->valueint == 20,
+              "status advertises backward compatible capabilities");
+        check(cJSON_IsFalse(cJSON_GetObjectItem(caps, "airspaceOnDevice")) &&
+                  cJSON_IsFalse(cJSON_GetObjectItem(caps, "landingGuidanceOnDevice")),
+              "status does not claim unimplemented on-device navigation");
+        check(cJSON_IsTrue(cJSON_GetObjectItem(result, "audioReady")),
+              "status reports actual audio output readiness");
+    }
+    auto before = TunablesStore::read();
+    {
+        Reply audio(R"({"id":2,"cmd":"setSettings","params":{"audio":{"volume":42}}})");
+        check(audio.ok() && TunablesStore::read().audio.volume == 42 &&
+                  TunablesStore::read().fusion.qnhHpa == before.fusion.qnhHpa,
+              "audio-only update preserves fusion settings");
+        Reply fusion(R"({"id":3,"cmd":"setSettings","params":{"fusion":{"qnh":1001}}})");
+        check(fusion.ok() && TunablesStore::read().fusion.qnhHpa == 1001 &&
+                  TunablesStore::read().audio.volume == 42,
+              "fusion-only update preserves audio settings");
+        Reply settingsRead(R"({"id":25,"cmd":"getSettings"})");
+        check(settingsRead.ok() &&
+                  cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(
+                      cJSON_GetObjectItemCaseSensitive(settingsRead.result(), "fusion"),
+                      "imuEnabled")),
+              "getSettings reports accelerometer fusion state");
+        Reply disableImu(
+            R"({"id":26,"cmd":"setSettings","params":{"fusion":{"imuEnabled":false}}})");
+        check(
+            disableImu.ok() && !TunablesStore::imuFusionEnabled() &&
+                cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(
+                    cJSON_GetObjectItemCaseSensitive(disableImu.result(), "fusion"), "imuEnabled")),
+            "accelerometer fusion can be disabled through BLE settings");
+        check(Reply(R"({"id":27,"cmd":"setSettings","params":{"fusion":{"imuEnabled":0}}})")
+                      .error("invalid_settings") &&
+                  !TunablesStore::imuFusionEnabled(),
+              "accelerometer fusion setting requires a JSON boolean");
+        check(Reply(R"({"id":28,"cmd":"setSettings","params":{"audio":{"volume":43}}})").ok() &&
+                  TunablesStore::read().audio.volume == 43 && !TunablesStore::imuFusionEnabled(),
+              "unrelated settings preserve disabled accelerometer fusion");
+        failStorage = true;
+        check(Reply(R"({"id":29,"cmd":"setSettings","params":{"fusion":{"imuEnabled":true}}})")
+                      .error("settings_save_failed") &&
+                  !TunablesStore::imuFusionEnabled(),
+              "failed accelerometer flag write preserves the live fusion state");
+        failStorage = false;
+        check(Reply(R"({"id":30,"cmd":"setSettings","params":{"fusion":{"imuEnabled":true}}})")
+                      .ok() &&
+                  TunablesStore::imuFusionEnabled(),
+              "accelerometer fusion can be re-enabled");
+        Reply invalid(
+            R"({"id":4,"cmd":"setSettings","params":{"fusion":{"qnh":995},"audio":{"volume":101}}})");
+        check(invalid.error("invalid_settings") && TunablesStore::read().fusion.qnhHpa == 1001 &&
+                  TunablesStore::read().audio.volume == 43,
+              "invalid second group cannot partially apply first group");
+        check(Reply(R"({"id":5,"cmd":"setSettings","params":{"audio":{"volume":0.5}}})")
+                  .error("invalid_settings"),
+              "fractional volume rejected");
+        check(Reply(R"({"id":6,"cmd":"setSettings","params":{"audio":{"volume":true}}})")
+                  .error("invalid_settings"),
+              "boolean volume rejected");
+        check(Reply(R"({"id":7,"cmd":"setSettings","params":{"audio":{"volume":80,"volume":30}}})")
+                  .error("invalid_params"),
+              "duplicate setting keys rejected");
+        check(
+            Reply(R"({"id":8,"cmd":"setSettings","params":{"audio":{}}})").error("invalid_params"),
+            "empty settings group rejected");
+        check(Reply(R"({"id":9,"cmd":"setSettings","params":{"fusion":null}})")
+                  .error("invalid_params"),
+              "explicit null group rejected");
+        check(Reply(R"({"id":10,"cmd":"status","params":{"surprise":1}})").error("unknown_param"),
+              "unknown command parameter rejected");
+        check(Reply(R"({"id":11,"id":12,"cmd":"status"})").error("invalid_request"),
+              "duplicate request id rejected");
+        check(Reply(R"({"id":0,"cmd":"status"})").error("invalid_request"),
+              "zero request id rejected");
+        check(Reply(R"({"id":12,"cmd":"setSettings","params":{"audio":{"x":{"a":{"b":1}}}}})")
+                  .error("invalid_request"),
+              "excessive nesting rejected before JSON parse");
+        check(Reply(nullptr).error("invalid_request"), "null command does not crash");
+        std::string longCommand(BleProtocol::MAX_COMMAND, ' ');
+        check(Reply(longCommand.c_str()).error("invalid_request"),
+              "oversized command bounded before JSON parse");
+        failStorage = true;
+        check(Reply(R"({"id":13,"cmd":"setSettings","params":{"audio":{"volume":60}}})")
+                  .error("settings_save_failed"),
+              "NVS failure is returned as command failure");
+        check(TunablesStore::read().audio.volume == 43 && !TunablesStore::storageReady(),
+              "failed write preserves live settings and marks storage unhealthy");
+        failStorage = false;
+        check(Reply(R"({"id":14,"cmd":"setSettings","params":{"audio":{"volume":60}}})").ok() &&
+                  TunablesStore::storageReady(),
+              "successful retry restores storage health");
+        failReadback = true;
+        auto change = TunablesStore::read();
+        change.audio.volume = 70;
+        check(!TunablesStore::write(change) && TunablesStore::read().audio.volume == 60 &&
+                  !TunablesStore::storageReady(),
+              "missing readback cannot publish settings or report storage healthy");
+        failReadback = false;
+        check(TunablesStore::write(change), "verified write recovers after readback failure");
+        fakeNvs["unrelated"] = {1, 2, 3};
+        fakeNvs["settings"][8] ^= 0x40;
+        TunablesStore::init();
+        check(fakeNvs["unrelated"] == std::vector<uint8_t>({1, 2, 3}),
+              "corrupt settings recovery preserves unrelated NVS keys");
+    }
+    {
+        check(Reply(R"({"id":15,"cmd":"calibrateAltitude","params":{"altitude":500}})").ok(),
+              "valid altitude calibration succeeds");
+        check(TunablesStore::read().fusion.qnhHpa >= 800 &&
+                  TunablesStore::read().fusion.qnhHpa <= 1100,
+              "altitude calibration persists physically valid QNH");
+        state.pressurePa = NAN;
+        SharedState::write(state);
+        check(Reply(R"({"id":16,"cmd":"calibrateAltitude","params":{"altitude":500}})")
+                  .error("barometer_unavailable"),
+              "invalid pressure cannot calibrate altitude");
+        state.pressurePa = 95000;
+        state.groundStable = false;
+        SharedState::write(state);
+        check(Reply(R"({"id":17,"cmd":"calibrateImu","params":{"ground":true}})")
+                  .error("ground_not_stable"),
+              "ground flag alone cannot allow airborne IMU calibration");
+        state.groundStable = true;
+        SharedState::write(state);
+        check(Reply(R"({"id":18,"cmd":"calibrateImu","params":{"ground":false}})")
+                  .error("ground_required"),
+              "explicit ground acknowledgement required");
+        calibrationAccepted = false;
+        check(Reply(R"({"id":19,"cmd":"calibrateImu","params":{"ground":true}})")
+                  .error("calibration_busy"),
+              "busy IMU calibration is not acknowledged as started");
+        calibrationAccepted = true;
+        check(Reply(R"({"id":20,"cmd":"calibrateImu","params":{"ground":true}})").ok(),
+              "stable ground calibration request accepted");
+        state.outputReady = false;
+        SharedState::write(state);
+        check(Reply(R"({"id":21,"cmd":"startFlight"})").error("measurement_unavailable"),
+              "flight start requires usable measurements");
+        state.outputReady = true;
+        SharedState::write(state);
+        check(Reply(R"({"id":22,"cmd":"startFlight"})").ok() && FlightControl::takeRequest() == 1,
+              "start request delivered to measurement owner");
+        check(Reply(R"({"id":23,"cmd":"stopFlight"})").ok() && FlightControl::takeRequest() == -1,
+              "stop request delivered to measurement owner");
+        fakeUs = 2500000;
+        check(Reply(R"({"id":24,"cmd":"calibrateAltitude","params":{"altitude":500}})")
+                  .error("barometer_unavailable"),
+              "stale measurement cannot calibrate altitude");
+    }
+    {
+        check(TrendBuffer::init(), "production trend allocates without PSRAM");
+        TrendBuffer::clear();
+        TrendBuffer::add(1000, 500, .1f, 95000);
+        TrendBuffer::add(2000, 501, .2f, 95001);
+        TrendBuffer::add(3000, 502, .3f, 95002);
+        TrendBuffer::add(4000, NAN, .3f, 95002);
+        check(TrendBuffer::count() == 3, "invalid trend samples never enter history");
+        Reply first(R"({"id":25,"cmd":"getTrend","params":{"limit":2}})");
+        check(first.ok() &&
+                  cJSON_GetArraySize(cJSON_GetObjectItem(first.result(), "points")) == 2 &&
+                  cJSON_IsTrue(cJSON_GetObjectItem(first.result(), "hasMore")) &&
+                  cJSON_GetObjectItem(first.result(), "nextSince")->valuedouble == 2000,
+              "production trend command paginates oldest first");
+        Reply second(R"({"id":26,"cmd":"getTrend","params":{"since":2000,"limit":2}})");
+        check(second.ok() &&
+                  cJSON_GetArraySize(cJSON_GetObjectItem(second.result(), "points")) == 1 &&
+                  cJSON_IsFalse(cJSON_GetObjectItem(second.result(), "hasMore")),
+              "trend cursor does not duplicate previous page");
+        check(Reply(R"({"id":27,"cmd":"getTrend","params":{"limit":101}})").error("invalid_params"),
+              "trend command limit bounded");
+        DebugLog::log("quote \" and newline\n");
+        Reply log(R"({"id":28,"cmd":"getLog"})");
+        check(log.ok() && strcmp(cJSON_GetObjectItem(log.result(), "text")->valuestring,
+                                 "quote \" and newline\n") == 0,
+              "production log escapes strings correctly");
+    }
+    {
+        AudioClipPcm player;
+        const int16_t voice[] = {10000, -10000, 5000, -5000};
+        int16_t samples[4]{};
+        AudioToneRequest tone{0, 50, 1000};
+        AudioClipRequest clip{voice, 4, 80, 1, 1000};
+        check(player.render(samples, 2, clip, tone, 1000) && samples[0] == 5000 &&
+                  samples[1] == 5000,
+              "voice respects live main volume and uses both channels");
+        tone.volume = 0;
+        tone.updatedMs = 1010;
+        check(!player.render(samples, 2, clip, tone, 1010),
+              "live mute immediately cancels current voice");
+        tone.volume = 50;
+        check(!player.render(samples, 2, clip, tone, 1010), "unmute cannot replay cancelled voice");
+        clip.generation = 2;
+        clip.startedMs = tone.updatedMs = 1100;
+        check(player.render(samples, 1, clip, tone, 1100), "new voice event can play after mute");
+        check(!player.render(samples, 1, clip, tone, 1300),
+              "stalled measurement producer silences voice");
+        tone.updatedMs = 1300;
+        check(!player.render(samples, 1, clip, tone, 1300),
+              "recovered producer does not resume stale voice");
+        AudioClipPcm restarted;
+        check(!restarted.render(samples, 1, clip, tone, 1400),
+              "I2S recovery does not replay old clip");
+        clip.generation = 3;
+        clip.startedMs = tone.updatedMs = 0xfffffff0u;
+        check(restarted.render(samples, 2, clip, tone, 20), "voice freshness handles millis wrap");
+        check(restarted.render(samples, 2, clip, tone, 30), "voice completes remaining samples");
+        check(!restarted.render(samples, 2, clip, tone, 40), "completed voice never repeats");
+    }
+    {
+        fakeUs = 3000000;
+        state.updatedMs = state.baroSampleMs = state.imuSampleMs = 3000;
+        state.altitudeM = 500;
+        state.climbRateMps = .5f;
+        state.baroOk = state.outputReady = state.imuOk = true;
+        SharedState::write(state);
+        GpsState gps;
+        gps.fix = gps.motionValid = true;
+        gps.speedMps = 123.4f / 3.6f;
+        gps.courseDeg = 359;
+        gps.satellites = 99;
+        Display display;
+        check(display.begin(), "TFT initializes");
+        SharedState::writeLink({true, false, true, 123, 3000});
+        fakeDisplayText.clear();
+        display.render(state, gps);
+        check(printed("PAIR PIN 000123"), "pairing PIN is shown with all six digits");
+        check(printed("SPD: 123.4km/h"), "GPS speed does not require a GPS altitude");
+        state.outputReady = state.baroOk = false;
+        fakeDisplayText.clear();
+        display.render(state, gps);
+        check(printed("--") && printed("ALT: --"), "invalid measurements clear displayed numbers");
+        state.outputReady = state.baroOk = true;
+        fakeDisplayText.clear();
+        SharedState::writeLink({true, true, false, 0, 0});
+        display.render(state, gps);
+        check(printed("+0.5") && printed("ALT: 500m"),
+              "same value after sensor recovery is redrawn");
+        check(printed("BT LOCK"), "authenticated link shown without invented signal strength");
+        gps.motionValid = false;
+        fakeDisplayText.clear();
+        display.render(state, gps);
+        check(printed("SPD: --") && printed("HDG: --"),
+              "stale motion is not shown as current GPS speed or course");
+        check(fakeDisplayBoundsErrors == 0, "all TFT drawing and text fit the 320x240 panel");
+    }
+    {
+        // Exercise production arbitration, not just the isolated flight state.
+        auto settings = TunablesStore::read();
+        settings.audio.strongSinkMps = -5;
+        GpsState gps;
+        FlightSessionController flight;
+        flight.begin();
+        fakeUs = 4000000;
+        FlightControl::requestStart();
+        auto first = flight.update(4000, true, 0, false, gps, 500, 0, settings);
+        check(first.mode == FlightMode::Flying && first.session == 1,
+              "production flight controller starts and publishes the flight session");
+        fakeUs += 10000;
+        FlightControl::requestStop();
+        auto stop = flight.update(4010, true, 0, false, gps, 500, 0, settings);
+        check(stop.mode == FlightMode::Landed && stop.durationMs == 10,
+              "production flight controller stops and preserves duration");
+    }
+}

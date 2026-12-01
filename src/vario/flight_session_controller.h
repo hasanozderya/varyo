@@ -13,18 +13,22 @@ struct FlightSessionSnapshot {
     uint32_t durationMs = 0;
 };
 
-// Keeps flight transitions, spoken notifications and vario tone arbitration
+// Keeps flight transitions, audio notifications and vario tone arbitration
 // together. It does not read sensors or publish global state.
 class FlightSessionController {
-public:
+  public:
     void begin();
-    FlightSessionSnapshot update(uint32_t nowMs, bool outputReady,
-                                 float flightDetectionVario, bool groundStable,
-                                 const GpsState& gps, float altitudeM,
+    FlightSessionSnapshot update(uint32_t nowMs, bool outputReady, float flightDetectionVario,
+                                 bool groundStable, const GpsState& gps, float altitudeM,
                                  float outputVario, const Tunables& tunables);
-    FlightMode mode() const { return flight_.mode(); }
+    FlightSessionSnapshot update(uint32_t nowMs, bool outputReady, float flightDetectionVario,
+                                 bool groundStable, bool audioReady, const GpsState& gps,
+                                 float altitudeM, float outputVario, const Tunables& tunables);
+    FlightMode mode() const {
+        return flight_.mode();
+    }
 
-private:
+  private:
     FlightStateMachine flight_;
     AltitudeAlertState altitudeAlert_;
     GpsAudioState gpsAudio_;

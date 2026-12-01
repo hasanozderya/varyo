@@ -8,9 +8,8 @@ void SensorSupervisor::begin() {
     barometerAttemptMs_ = imuAttemptMs_ = busAttemptMs_ = millis();
 }
 
-void SensorSupervisor::service(uint32_t nowUs, uint32_t nowMs,
-                               bool barometerReady, uint32_t lastBarometerUs,
-                               bool haveImuSample, uint32_t lastImuUs) {
+void SensorSupervisor::service(uint32_t nowUs, uint32_t nowMs, bool barometerReady,
+                               uint32_t lastBarometerUs, bool haveImuSample, uint32_t lastImuUs) {
     if ((uint32_t)(nowMs - busAttemptMs_) >= 5000) {
         busAttemptMs_ = nowMs;
         if ((!barometerOk_ || !barometerReady) && (!imuOk_ || !haveImuSample)) {

@@ -1,0 +1,17 @@
+#define VARIO_IMU_TYPE IMU_BMX160
+#define VARIO_BAROMETER_TYPE BAROMETER_BMP388
+#include "config.h"
+#include "imus/imu.h"
+#include "barometers/barometer.h"
+#include <type_traits>
+
+static_assert(IMU_BMX160 == 8, "BMX160 must use sensor type value 8");
+static_assert(IMU_BMX160 != IMU_BMI160, "BMX160 must have a distinct sensor type");
+static_assert(I2CAddr::IMU == 0x68, "BMX160 hardware uses I2C address 0x68");
+static_assert(I2CAddr::BAROMETER == 0x76, "BMP388 hardware uses I2C address 0x76");
+static_assert(std::is_same_v<SelectedImuDriver, Bmi160Driver>,
+              "BMX160 must select the BMI160 driver");
+static_assert(VARIO_BAROMETER_TYPE == BAROMETER_BMP388,
+              "BMP388 barometer selection must remain available");
+static_assert(std::is_same_v<Barometer, BMP3xxBarometer>,
+              "BMP388 must select the BMP3xx barometer driver");

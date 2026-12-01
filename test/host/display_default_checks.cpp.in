@@ -1,0 +1,5 @@
+#undef VARIO_DISPLAY_TYPE
+#include "config.h"
+
+static_assert(VARIO_DISPLAY_TYPE == DISPLAY_ST7565R_SPI,
+              "ST7565R SPI must remain the default display");

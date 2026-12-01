@@ -4,12 +4,14 @@
 #include <vector>
 #include <cstring>
 extern bool failStorage;
+extern bool failReadback;
 extern std::map<std::string, std::vector<uint8_t>> fakeNvs;
 class Preferences {
 public:
     bool begin(const char*, bool) { return true; }
     size_t getBytesLength(const char* key) { return fakeNvs[key].size(); }
     size_t getBytes(const char* key, void* dst, size_t size) {
+        if (failReadback) return 0;
         auto& value = fakeNvs[key];
         if (value.size() != size) return 0;
         memcpy(dst, value.data(), size); return size;

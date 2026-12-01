@@ -1,0 +1,101 @@
+#define VARIO_DISPLAY_TYPE 1
+#include "config.h"
+#include "display.h"
+#include "Adafruit_ILI9341.h"
+#include "remote_id_store.h"
+#include <stdio.h>
+
+uint64_t fakeUs = 0;
+std::vector<std::string> fakeDisplayText;
+unsigned fakeDisplayBoundsErrors = 0;
+BleLinkState fakeLink;
+
+namespace SharedState {
+BleLinkState readLink() { return fakeLink; }
+}
+
+namespace RemoteIdStore {
+RemoteId::Settings settings() { return {}; }
+Status status() { return {}; }
+}
+
+static bool printed(const char* text) {
+    for (const auto& value : fakeDisplayText) if (value == text) return true;
+    return false;
+}
+
+int main() {
+    Display display;
+    if (!display.begin()) return 1;
+
+    VarioState state{};
+    state.baroOk = state.outputReady = state.imuOk = true;
+    state.altitudeM = 500;
+    state.climbRateMps = .5f;
+    state.flightMode = 1;
+    GpsState gps{};
+    gps.fix = gps.altitudeValid = gps.motionValid = true;
+    gps.altitudeM = 1450;
+    gps.speedMps = 12.5f;
+    gps.courseDeg = 85;
+
+    fakeDisplayText.clear();
+    display.render(state, gps);
+    if (!printed("GPS: 1450m") || !printed("SPD: 45.0km/h") || !printed("HDG: 85 deg")) {
+        puts("FAIL: ILI9341 must show externally supplied GPS altitude, speed and course");
+        return 2;
+    }
+
+    gps.altitudeValid = gps.motionValid = false;
+    fakeDisplayText.clear();
+    display.render(state, gps);
+    if (!printed("GPS: --") || !printed("SPD: --") || !printed("HDG: --")) {
+        puts("FAIL: ILI9341 must clear stale externally supplied GPS fields");
+        return 3;
+    }
+    if (fakeDisplayBoundsErrors) return 4;
+
+    const auto lineIn = [](int left, int right) {
+        for (const auto& line : fakeDisplayLines)
+            if (line.x1 >= left && line.x1 <= right &&
+                line.x2 >= left && line.x2 <= right &&
+                line.y1 >= 8 && line.y1 <= 24 &&
+                line.y2 >= 8 && line.y2 <= 24)
+                return true;
+        return false;
+    };
+    state.outputReady = false;
+    fakeUs = 700000;
+    fakeLink.connected = true;
+    gps.fix = true;
+    fakeDisplayLines.clear();
+    display.render(state, gps);
+    if (!lineIn(274, 286) || !lineIn(294, 307)) {
+        puts("FAIL: active ILI9341 GPS and Bluetooth icons must remain visible");
+        return 5;
+    }
+
+    fakeLink.connected = false;
+    gps.fix = false;
+    fakeDisplayLines.clear();
+    fakeDisplayRects.clear();
+    display.render(state, gps);
+    bool iconAreaCleared = false;
+    for (const auto& rect : fakeDisplayRects)
+        if (rect.x == 272 && rect.y == 8 &&
+            rect.width >= 36 && rect.height >= 18)
+            iconAreaCleared = true;
+    if (!fakeDisplayLines.empty() || !iconAreaCleared) {
+        puts("FAIL: inactive ILI9341 status icons must blink off");
+        return 6;
+    }
+
+    fakeUs = 200000;
+    display.render(state, gps);
+    if (!lineIn(274, 286) || !lineIn(294, 307)) {
+        puts("FAIL: inactive ILI9341 status icons must blink on");
+        return 7;
+    }
+    puts("PASS: ILI9341 renders and clears externally supplied GPS data");
+    return 0;
+}

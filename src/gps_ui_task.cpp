@@ -1,22 +1,26 @@
 #include "gps_ui_task.h"
+
 #include "config.h"
-#include "shared_state.h"
 #include "display.h"
+#include "power_control.h"
+#include "power_sequence.h"
+#include "shared_state.h"
 #if VARIO_ENABLE_GPS != 0
-#include "xctrack_protocol.h"
-#include <TinyGPSPlus.h>
-#include <HardwareSerial.h>
+    #include "xctrack_protocol.h"
+
+    #include <HardwareSerial.h>
+    #include <TinyGPSPlus.h>
 #endif
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <time.h>
 #include <math.h>
 #include <stdlib.h>
+#include <time.h>
 
 void uiTaskFunc(void* /*pvParameters*/) {
 #if VARIO_ENABLE_GPS != 0
     static HardwareSerial gpsSerial(0); // UART0 routed to Pins::GPS_RX/TX
-    gpsSerial.setRxBufferSize(1024); // Retain NMEA while the TFT is redrawn.
+    gpsSerial.setRxBufferSize(1024);    // Retain NMEA while the TFT is redrawn.
     gpsSerial.begin(Timing::GPS_BAUD, SERIAL_8N1, Pins::GPS_RX, Pins::GPS_TX);
     static TinyGPSPlus gps;
     static TinyGPSCustom gpGeoid(gps, "GPGGA", 11), gnGeoid(gps, "GNGGA", 11);
@@ -32,6 +36,15 @@ void uiTaskFunc(void* /*pvParameters*/) {
     GpsState state{};
 
     for (;;) {
+#if VARIO_POWER_BUTTON_SUPPORTED
+        if (PowerControl::requested()) {
+            display.setSleep(true);
+            PowerControl::acknowledge(PowerSequence::UiReady);
+            PowerControl::waitForCancellation();
+            display.setSleep(false);
+            lastWake = xTaskGetTickCount();
+        }
+#endif
 #if VARIO_ENABLE_GPS != 0
         // Drain everything currently buffered — at 9600 baud a byte
         // arrives roughly every ~1ms, so this must not wait for a full
@@ -48,39 +61,47 @@ void uiTaskFunc(void* /*pvParameters*/) {
             char* end = nullptr;
             const double value = strtod(text, &end);
             state.geoidValid = *text && end && !*end && isfinite(value) && fabs(value) <= 200;
-            if (state.geoidValid) { state.geoidSeparationM = (float)value; state.geoidMs = nowMs; }
+            if (state.geoidValid) {
+                state.geoidSeparationM = (float)value;
+                state.geoidMs = nowMs;
+            }
         }
         if (gps.location.isUpdated()) {
-            state.latitude = gps.location.lat(); state.longitude = gps.location.lng();
+            state.latitude = gps.location.lat();
+            state.longitude = gps.location.lng();
             state.fixMs = nowMs - gps.location.age();
         }
         state.hdop = gps.hdop.isValid() ? gps.hdop.hdop() : 99;
         state.satellites = gps.satellites.isValid() ? min((uint32_t)99, gps.satellites.value()) : 0;
-        state.fix = gps.location.isValid() && gps.location.age() < 3000 &&
-            gps.hdop.age() < 3000 && gps.satellites.age() < 3000 &&
-            state.hdop > 0 && state.hdop <= 5.0f && state.satellites >= 4;
+        state.fix = gps.location.isValid() && gps.location.age() < 3000 && gps.hdop.age() < 3000 &&
+                    gps.satellites.age() < 3000 && state.hdop > 0 && state.hdop <= 5.0f &&
+                    state.satellites >= 4;
         if (gps.speed.isUpdated()) {
             state.speedMps = gps.speed.mps();
             state.courseDeg = gps.course.isValid() ? gps.course.deg() : 0;
             state.motionMs = nowMs - gps.speed.age();
         }
         state.motionValid = state.fix && gps.speed.isValid() && gps.speed.age() < 3000 &&
-            gps.course.isValid() && gps.course.age() < 3000;
+                            gps.course.isValid() && gps.course.age() < 3000;
         if (gps.altitude.isUpdated()) {
             state.altitudeM = gps.altitude.meters();
             state.altitudeMs = nowMs - gps.altitude.age();
         }
         state.altitudeValid = state.fix && gps.altitude.isValid() && gps.altitude.age() < 3000;
-        if (gps.time.isUpdated() && gps.time.isValid() && gps.date.isValid() && gps.date.age() < 3000) {
+        if (gps.time.isUpdated() && gps.time.isValid() && gps.date.isValid() &&
+            gps.date.age() < 3000) {
             tm utc{};
-            utc.tm_year = gps.date.year()-1900; utc.tm_mon = gps.date.month()-1;
-            utc.tm_mday = gps.date.day(); utc.tm_hour = gps.time.hour();
-            utc.tm_min = gps.time.minute(); utc.tm_sec = gps.time.second();
+            utc.tm_year = gps.date.year() - 1900;
+            utc.tm_mon = gps.date.month() - 1;
+            utc.tm_mday = gps.date.day();
+            utc.tm_hour = gps.time.hour();
+            utc.tm_min = gps.time.minute();
+            utc.tm_sec = gps.time.second();
             // ESP32's default timezone is UTC; set explicitly once in setup.
             const time_t epoch = mktime(&utc);
             if (epoch >= 1704067200LL && epoch <= 4102444799LL) {
                 state.utcSeconds = (uint32_t)epoch;
-                state.utcSampleMs = nowMs-gps.time.age();
+                state.utcSampleMs = nowMs - gps.time.age();
                 state.utcValid = true;
             }
         }

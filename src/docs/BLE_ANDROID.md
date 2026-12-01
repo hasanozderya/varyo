@@ -1,4 +1,4 @@
-# Android uygulaması için Vario BLE protokolü — firmware 2.1.0
+# Android uygulaması için Vario BLE protokolü — firmware 2.2.0
 
 Ana telemetri paketinin sürümü ve uzunluğu değişmedi: v1, 20 bayt. GPS ve cihaz
 durumu ayrı, isteğe bağlı karakteristiklerdir; eski firmware ile bağlantı korunur.
@@ -24,7 +24,7 @@ bölümün son dört hanesini tabloda gösterilen değerle değiştir.
 
 1. Servis UUID'siyle tara, `connectGatt(..., false, ..., TRANSPORT_LE)` ile bağlan.
 2. Servis keşfini tamamla. Varsa durum karakteristiğini oku. Güvenli komut biti
-   etkinse Android bonding tamamlanmalı; ilk eşleşmede OLED'deki altı haneli PIN
+   etkinse Android bonding tamamlanmalı; ilk eşleşmede TFT'deki altı haneli PIN
    Android eşleşme penceresine girilir. Kayıtlı eşleşme sonraki bağlantıda kullanılır.
    Ardından TX için yerel `setCharacteristicNotification(tx, true)`
    ve 0x2902 CCCD'ye `ENABLE_INDICATION_VALUE` (`02 00`) yazımını tamamla.
@@ -40,7 +40,7 @@ CCCD `02 00` JSON, `01 00` NMEA seçer; iki bit birlikte (`03 00`) yazılırsa J
 önceliklidir. Abonelik türü değişince yarım paketler ve eski modun komutları
 bırakılır. JSON ile NMEA aynı akışa karıştırılmaz. Flutter uygulamamız TX için
 `setNotifyValue(true, forceIndications: tx.properties.indicate)` kullanır;
-bu Android davranışı korunmalıdır. [XCTrack bağlantı rehberi](docs/XCTRACK_SETUP.md).
+bu Android davranışı korunmalıdır. [XCTrack bağlantı rehberi](XCTRACK_SETUP.md).
 
 ATT onayını Android Bluetooth yığını verir;
 uygulamanın ayrıca yanıt ACK komutu göndermesi gerekmez.
@@ -55,6 +55,30 @@ kullanır. Ana telemetri/GPS/durum okunabilir; bu kanalların gizliliği vaat ed
 Android uygulaması `C:/Users/ozder/StudioProjects/vario_ble` projesindedir.
 Otomatik bağlantı yeni eşleşme penceresi açmaz; eşleşme kaydı yoksa açıklama
 gösterip durur. İlk geçişte uygulamadan bir kez elle güvenli bağlantı kurulur.
+
+## IMU eksen teşhisi
+
+Bu derlemede `platformio.ini` içindeki `DEBUG_AXIS=1` ile 50 Hz
+`@IMU_AXIS` seri kaydı açıktır. `sample_ok=1` o çevrimde IMU okumasının başarılı
+olduğunu; `sample_ok=0` ise kullanılabilir bir ölçüm olmadığını belirtir. İkinci
+durumda sıfır görünen eksenler gerçek sıfır sensör ölçümü değildir. Satır ayrıca
+sağ-elli füzyon çerçevesindeki düzeltilmiş ivme ve jiroskop eksenlerini,
+Roll/Pitch'i, ham ve 15 Hz LPF'li World-Z ivmesini, Mahony `Kp` değerini,
+kalibrasyon durumunu ve Kalman varyosunu içerir. `raw_cnt_x/y/z`
+ise işaretli ham ivmeölçer sayımlarıdır: sürücünün sensör eksenlerinde
+okunur; eksen dönüşümü, invert bayrakları ve füzyon kalibrasyonundan önceki
+değerlerdir. `sample_ok=0` iken bu sayımlar geçerli bir örnek olarak
+yorumlanmamalıdır. Yazma, seri arabellek doluysa bloklanmadan atlanır.
+
+Füzyon çerçevesi sağ-ellidir. İvme sensör eksenlerinden
+`(sensorX, -sensorY, sensorZ)` olarak; açısal hız (eksenel vektör) ise
+`(-sensorGX, sensorGY, -sensorGZ)` olarak eşlenir. İvme offset/scale kalibrasyonu
+bu eşlemeden önce sensör eksenlerinde uygulanır. Ardından
+`src/imus/ImuFusion.h` içindeki `INVERT_AX/AY/AZ` ve `INVERT_GX/GY/GZ` bayrakları
+uygulanır; altı bayrağın da varsayılanı `0` (tersleme kapalı) değeridir.
+Beklenen yön: düz ve yukarı kontakta `az≈+1`, dikey yükselişte `world_lpf>0`,
+saatin tersine yaw'da pozitif füzyon gyro Z. Teşhis bittikten sonra
+`platformio.ini` içindeki `DEBUG_AXIS` değeri `0` yapılabilir.
 
 ## Komut ve yanıt çerçevesi
 
@@ -86,7 +110,7 @@ Aşağıdaki her satırın sonuna LF ekle. Sayılarda ondalık ayırıcı noktad
 ```json
 {"id":1,"cmd":"status"}
 {"id":2,"cmd":"getSettings"}
-{"id":3,"cmd":"setSettings","params":{"fusion":{"alpha":0.98,"kfA":2.5,"kfAB":0.0001,"kfBaro":0.35,"qnh":1013.25,"kAdapt":1},"audio":{"deadband":0.1,"climbMax":5,"sinkAlarm":-2,"toneMin":700,"toneMax":2200,"sinkTone":450,"strongSink":-5,"hysteresis":0.05,"volume":80,"periodMin":120,"periodMax":700,"weakLift":false,"altitudeAlert":true,"altitudeLimit":2500,"altitudeMargin":100}}}
+{"id":3,"cmd":"setSettings","params":{"fusion":{"qnh":1013.25},"audio":{"toneMin":700,"toneMax":2200,"sinkTone":450,"strongSink":-5,"hysteresis":0.05,"volume":80,"periodMin":120,"periodMax":700,"weakLift":false,"altitudeAlert":true,"altitudeLimit":2500,"altitudeMargin":100}}}
 {"id":5,"cmd":"calibrateAltitude","params":{"altitude":975}}
 {"id":6,"cmd":"calibrateImu","params":{"ground":true}}
 {"id":7,"cmd":"getLog"}
@@ -95,17 +119,23 @@ Aşağıdaki her satırın sonuna LF ekle. Sayılarda ondalık ayırıcı noktad
 {"id":11,"cmd":"stopFlight"}
 ```
 
-- `setSettings`: `fusion` ve `audio` bölümlerini tek komutta gönderir. Eksik
+- `setSettings`: firmware 2.2.0 ile `fusion`, `audio` veya iki bölüm birlikte gönderilebilir.
+  `status.capabilities.partialSettings` destek bilgisidir. Gönderilen bölüm boş olamaz. Eksik
   alanlar mevcut değeri korur; iki bölüm birlikte doğrulanıp atomik olarak uygulanır. Bilinmeyen
   alanlar, yinelenen anahtarlar ve string olarak gönderilen sayılar reddedilir.
   `getSettings` sonucu `fusion` ve `audio` nesnelerini içerir. Mevcut NVS kayıt
   mekanizması kullanılır; yeniden açılışta bu ayarlar yüklenir. Ayarlar yalnızca
   `settings` adlı, sağlama toplamlı tek kayıt olarak saklanır. Başarısız yazma
   `settings_save_failed` döndürür; çalışan RAM ayarları değiştirilmez.
-- `alpha`: 0 dahil, 1 hariç; `kfA`: (0,1000]; `kfAB`: [0,10];
-  `kfBaro`: (0,1000]; `qnh`: [800,1100] hPa; `kAdapt`: [0,10].
-- `deadband` >=0; `climbMax` > deadband ve <=20; `sinkAlarm` [-20,0);
-  frekanslar tam sayı [150,5000] Hz; `toneMax` >= `toneMin`.
+- `alpha`, `kfA`, `kfAB`, `kfBaro`, `kAdapt`, `deadband`, `climbMax` ve
+  `sinkAlarm` değerleri `tuning_defaults.h` içinde sabittir. `getSettings` bu
+  değerleri döndürür; aynı değerlerin tekrar gönderilmesi kabul edilir, farklı
+  değerler `fixed_settings` hatası verir. `qnh` [800,1100] hPa değiştirilebilir.
+- Açılışta eski kayıtlı sabitler güncel derleme değerleriyle değiştirilir;
+  QNH ve diğer ayarlar korunur. Eski `strongSink` yeni `sinkAlarm` ile
+  uyumsuzsa güçlü çöküş alarmı kapatılır ve tanı kaydına bildirilir. Kayıt
+  başarısızsa `settingsStorageOk` false olur ve sonraki açılışta tekrar denenir.
+- Frekanslar tam sayı [150,5000] Hz; `toneMax` >= `toneMin`.
   `sinkAlarm` normal çöküş sesinin gerçek başlangıç eşiğidir. `strongSink` ayrı
   güçlü çöküş bildirimi: 0 kapalı, aksi halde [-25,sinkAlarm) m/s.
   `hysteresis`: [0,0.3] m/s; `volume`: tamsayı [0,100] (0 tüm sesi kapatır);
@@ -115,7 +145,7 @@ Aşağıdaki her satırın sonuna LF ekle. Sayılarda ondalık ayırıcı noktad
   `altitudeLimit-altitudeMargin` seviyesine çıkıldığında bir kez çalar ve eşikten
   50 m aşağı inilmeden yeniden kurulmaz.
   Eski firmware bu yeni alanları kabul etmez; `getSettings.audio.strongSink`
-  varlığıyla destek denetlenmelidir. Ses yüzdesi elektriksel PWM seviyesidir.
+  varlığıyla destek denetlenmelidir. Ses yüzdesi PCM genlik seviyesidir; I2S çıkışı kullanılır.
 - `calibrateAltitude`: metre cinsinden [-500,9000], güncel barometre ölçümü
   gerekir. QNH'yi hesaplar; ölçüm görevi filtreleri yeni referansa dönüştürür,
   dikey hızı sıfırlamaz. İlk yeni referanslı telemetride bit6 değişir; uygulama
@@ -189,7 +219,7 @@ bu küçük paket UTC taşımaz. Android rota zamanı telefon saati eksi paket y
 | Ofset | Tür | İçerik |
 |---|---|---|
 | 0 | uint8 | Sürüm 1 |
-| 1 | uint8 | Bit0 güvenli komut zorunlu, bit1 yer kalibrasyonuna hazır, bit2 ölçüm hazır |
+| 1 | uint8 | Bit0 güvenli komut zorunlu, bit1 yer kalibrasyonuna hazır, bit2 ölçüm hazır, bit3 ses çıkışı hazır, bit4 ayar saklama doğrulandı |
 | 2 | uint8 | 0 füzyon, 1 eski ölçüm, 2 baro arızası, 3 hazırlanıyor, 4 IMU arızası, 5 kalibrasyonsuz, 6 barometrik yedek |
 | 3 | uint8 | Uçuş: 0 belirsiz, 1 yerde, 2 uçuşta, 3 tamamlandı |
 | 4 | uint32 | Ölçüm uptime ms |
@@ -198,7 +228,12 @@ bu küçük paket UTC taşımaz. Android rota zamanı telefon saati eksi paket y
 | 12 | uint32 | İrtifa referans revizyonu |
 | 16 | uint16 | Ayrılmış, 0; pil yüzdesi değildir |
 | 18 | uint8 | Firmware ana sürümü: 2 |
-| 19 | uint8 | Firmware alt sürümü: 1 |
+| 19 | uint8 | Firmware alt sürümü: 2 |
+
+Bit3/bit4 yalnız firmware 2.2.0 ve sonrasında yorumlanır. Eski sürümlerde sıfır
+olmaları arıza anlamına gelmez. `status` ayrıca `audioTaskRunning`, `audioReady`,
+`audioLastError`, `audioFailures`, `settingsStorageOk` ve `capabilities` içerir.
+Ses çıkışı hazır bilgisi, I2S yazma döngüsünün de güncel olmasını gerektirir.
 
 Durum bildirimleri 2 saniyedir alınmıyorsa yer kalibrasyonu iznini geçersiz say.
 Bit6 ana telemetriyle zaman eşleşmesi içindir; tam revizyon burada teşhis edilir.

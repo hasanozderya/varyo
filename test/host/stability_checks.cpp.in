@@ -1,120 +1,412 @@
 // Deterministic tests of production estimators; no simulated result is a
 // substitute for a timestamped capture from the physical instrument.
-#include "sensor_fusion.h"
-#include "tunables.h"
 #include "config.h"
 #include "Preferences.h"
+#include "sensor_fusion.h"
+#include "tunables.h"
+
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include <cstddef>
+#include <type_traits>
 
 extern void check(bool, const char*);
 extern bool near(float, float, float);
 
 namespace {
-    struct Response { double quietRms, tailRms; float weakLift; };
-    Response simulate(float baroTau, float baroVariance) {
-        AltitudeKalman k;
-        VarioOutputFilter baroFilter, outputFilter;
-        k.seed(1000,0,baroVariance);
-        float z=1000, v=0, output=0;
-        double quiet=0, tail=0;
-        unsigned nq=0, nt=0;
-        uint32_t rng=42;
-        auto noise = [&]() {
-            float n=-6;
-            for (int i=0; i<12; ++i) {
-                rng=1664525u*rng+1013904223u;
-                n += (rng>>8)*(1.0f/16777216.0f);
-            }
-            return n;
-        };
-        // 30 s settling; +2 m/s^2 for 1 s, 3 s constant climb, -2 for 1 s,
-        // then a true stop. Barometer at 50 Hz, IMU/estimator at 100 Hz.
-        for (int i=0; i<4300; ++i) {
-            float a = i>=3000 && i<3100 ? 2.0f : i>=3400 && i<3500 ? -2.0f : 0.0f;
-            z += v*.01f + .5f*a*.0001f; v += a*.01f;
-            k.predict(a+.03f+.02f*noise(),.01f,2.5f,.0001f,1);
-            if (i%2==0)
-                k.correct(baroFilter.update(z+.59f*noise(),.02f,baroTau),baroVariance);
-            output=outputFilter.update(k.climbRateMps(),.01f,VarioTuning::OUTPUT_LPF_TAU_S);
-            if (i>=1000 && i<2900) { quiet+=output*output; ++nq; }
-            if (i>=3600 && i<3900) { tail+=output*output; ++nt; }
+struct Response {
+    double quietRms, tailRms;
+    float weakLift;
+};
+Response simulate(float baroTau, float baroVariance) {
+    AltitudeKalman k;
+    VarioOutputFilter baroFilter, outputFilter;
+    k.seed(1000, 0, baroVariance);
+    float z = 1000, v = 0, output = 0;
+    double quiet = 0, tail = 0;
+    unsigned nq = 0, nt = 0;
+    uint32_t rng = 42;
+    auto noise = [&]() {
+        float n = -6;
+        for (int i = 0; i < 12; ++i) {
+            rng = 1664525u * rng + 1013904223u;
+            n += (rng >> 8) * (1.0f / 16777216.0f);
         }
-        // Constant weak lift has nearly zero acceleration. Never zero it.
-        k.seed(1000,.05f,baroVariance);
-        for (int i=1; i<=2000; ++i) {
-            k.predict(0,.01f,2.5f,.0001f,1);
-            if (i%2==0) k.correct(1000+.05f*i*.01f,baroVariance);
+        return n;
+    };
+    // 30 s settling; +2 m/s^2 for 1 s, 3 s constant climb, -2 for 1 s,
+    // then a true stop. Barometer at 50 Hz, IMU/estimator at 100 Hz.
+    for (int i = 0; i < 4300; ++i) {
+        float a = i >= 3000 && i < 3100 ? 2.0f : i >= 3400 && i < 3500 ? -2.0f : 0.0f;
+        z += v * .01f + .5f * a * .0001f;
+        v += a * .01f;
+        k.predict(a + .03f + .02f * noise(), .01f, VarioTuning::KF_ACCEL_VAR,
+                  VarioTuning::KF_ACCEL_BIAS_VAR, VarioTuning::KF_ADAPT_FACTOR);
+        if (i % 2 == 0)
+            k.correct(baroFilter.update(z + .59f * noise(), .02f, baroTau), baroVariance);
+        output = outputFilter.update(k.climbRateMps(), .01f, VarioTuning::OUTPUT_LPF_TAU_S);
+        if (i >= 1000 && i < 2900) {
+            quiet += output * output;
+            ++nq;
         }
-        return {sqrt(quiet/nq),sqrt(tail/nt),k.climbRateMps()};
+        if (i >= 3600 && i < 3900) {
+            tail += output * output;
+            ++nt;
+        }
     }
+    // Constant weak lift has nearly zero acceleration. Never zero it.
+    k.seed(1000, .05f, baroVariance);
+    for (int i = 1; i <= 2000; ++i) {
+        k.predict(0, .01f, VarioTuning::KF_ACCEL_VAR, VarioTuning::KF_ACCEL_BIAS_VAR,
+                  VarioTuning::KF_ADAPT_FACTOR);
+        if (i % 2 == 0)
+            k.correct(1000 + .05f * i * .01f, baroVariance);
+    }
+    return {sqrt(quiet / nq), sqrt(tail / nt), k.climbRateMps()};
 }
+} // namespace
 
 void runStabilityChecks() {
-    for (uint32_t origin : {0u, 0xffff0000u}) {
-        BaroVarioRegression r;
-        for (unsigned i=0; i<1000; ++i)
-            r.addSample(500+1.5f*i*.01f,origin+i*10000,3000000,12);
-        check(r.samplesUsed()==301 && r.spanUs()==3000000,
-              "regression really covers 3 s at 100 Hz through ring/time wrap");
-        check(near(r.climbRateMps(),1.5f,.005f),"full-window regression preserves constant climb");
-        r.rebase(1.02f,100);
-        r.addSample(1.02f*515+100,origin+10000000,3000000,12);
-        check(near(r.climbRateMps(),1.53f,.01f),"rebase transforms every slot of the larger ring");
-        r.reset();
-        check(!r.ready() && r.spanUs()==0 && r.samplesUsed()==0,"regression reset clears age and sample count");
-    }
-    for (float rate : {-.05f,.05f,-3.0f,3.0f}) {
-        AltitudeKalman k; k.seed(1000,rate,.35f);
-        for (int i=1; i<=1000; ++i) {
-            k.predict(0,.01f,2.5f,.0001f,1);
-            k.correct(1000+rate*i*.01f,.35f);
+    {
+        AltitudeKalman k;
+        k.seed(1000, 0, VarioTuning::KF_BARO_VAR);
+        const float alpha = 1.0f - expf(-2.0f * 3.14159265f * 15.0f * .01f);
+        float filteredAcceleration = 0;
+        for (int i = 0; i < 15; ++i) {
+            filteredAcceleration += alpha * (1.0f - filteredAcceleration);
+            k.predict(filteredAcceleration, .01f, VarioTuning::KF_ACCEL_VAR,
+                      VarioTuning::KF_ACCEL_BIAS_VAR, VarioTuning::KF_ADAPT_FACTOR);
         }
-        const float before=k.climbRateMps();
-        k.correct(k.altitudeM()+40,.35f);
-        check(fabsf(k.climbRateMps()-before)<.12f,
-              "isolated 40 m baro spike cannot reset an airborne vario to zero");
-        for (int i=1001; i<=1400; ++i) {
-            k.predict(0,.01f,2.5f,.0001f,1);
-            k.correct(1000+rate*i*.01f,.35f);
-        }
-        check(near(k.climbRateMps(),rate,.04f),"baro spike recovery retains true lift and sink");
+        check(k.climbRateMps() >= .135f,
+              "15 Hz IMU acceleration path reaches 90 percent velocity by 150 ms");
     }
     {
-        AltitudeKalman k; k.seed(800,2,.35f);
-        for (float bad : {NAN,INFINITY,-1.0f}) {
-            k.predict(0,.01f,2.5f,.0001f,bad);
-            k.predict(0,.01f,bad,.0001f,1);
-            k.correct(1000,bad);
+        AltitudeKalman k;
+        k.seed(1000, 0, VarioTuning::KF_BARO_VAR);
+        for (int i = 1; i <= 600; ++i) {
+            k.predict(.6f, .01f, VarioTuning::KF_ACCEL_VAR, VarioTuning::KF_ACCEL_BIAS_VAR,
+                      VarioTuning::KF_ADAPT_FACTOR);
+            if (i % 2 == 0)
+                k.correct(1000, VarioTuning::KF_BARO_VAR);
         }
-        check(near(k.altitudeM(),800,.0001f) && near(k.climbRateMps(),2,.0001f),
+        check(k.accelBiasMps2() > .35f && fabsf(k.climbRateMps()) < .10f,
+              "constant tilted gravity residual is learned as accel bias within 6 seconds");
+    }
+    check(near(VarioTuning::OUTPUT_LPF_TAU_S, .18f, .0001f),
+          "sensitive profile uses 0.18 s output filter");
+    check(VarioTuning::KF_ACCEL_VAR >= 5.0f && VarioTuning::KF_ACCEL_BIAS_VAR <= 1e-2f,
+          "fast-step tuning raises acceleration covariance while keeping bias covariance small");
+    check(near(VarioTuning::BARO_PRESSURE_LPF_TAU_S, .05f, .0001f) &&
+              near(VarioTuning::COMP_FILTER_ALPHA, .97f, .0001f) &&
+              near(VarioTuning::KF_ACCEL_VAR, 5.0f, .0001f) &&
+              near(VarioTuning::KF_ACCEL_BIAS_VAR, 1e-2f, 1e-5f) &&
+              near(VarioTuning::KF_BARO_VAR, .12f, .0001f) &&
+              near(VarioTuning::KF_ADAPT_FACTOR, .5f, .0001f),
+          "sensitive profile uses stable-sensor fusion defaults");
+    {
+        struct Saved {
+            Tunables value;
+            uint32_t checksum;
+        };
+        static_assert(sizeof(Saved) == 84, "test must match current settings layout");
+        const auto original = fakeNvs;
+        Saved saved{};
+        saved.value = TunablesStore::read();
+        saved.value.fusion = {.98f, 7.01f, 1e-6f, .2804f, 997, 1.0f};
+        saved.value.audio.volume = 67;
+        saved.value.audio.toneMinHz = 600;
+        saved.value.audio.toneMaxHz = 1800;
+        saved.value.audio.sinkToneHz = 300;
+        uint32_t hash = 2166136261u;
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&saved);
+        for (size_t i = 0; i < offsetof(Saved, checksum); ++i)
+            hash = (hash ^ bytes[i]) * 16777619u;
+        saved.checksum = hash;
+        fakeNvs["settings"] = std::vector<uint8_t>(bytes, bytes + sizeof(saved));
+        TunablesStore::init();
+        const auto migrated = TunablesStore::read();
+        check(near(migrated.fusion.compFilterAlpha, .97f, .0001f) &&
+                  near(migrated.fusion.kfAccelVar, 5.0f, .0001f) &&
+                  near(migrated.fusion.kfAccelBiasVar, 1e-2f, 1e-5f) &&
+                  near(migrated.fusion.kfBaroVar, .12f, .0001f) &&
+                  near(migrated.fusion.kAdaptFactor, .5f, .0001f) &&
+                  migrated.fusion.qnhHpa == 997 && migrated.audio.volume == 67 &&
+                  migrated.audio.toneMinHz == 600 && migrated.audio.toneMaxHz == 1800 &&
+                  migrated.audio.sinkToneHz == 300,
+              "exact old factory fusion profile migrates without touching QNH or audio");
+        saved.value.audio = {.1f, 5.0f, -2.0f, 600,   1800,  300,  -5.0f, .05f,
+                             100, 120,  700,   false, false, 2500, 100};
+        hash = 2166136261u;
+        for (size_t i = 0; i < offsetof(Saved, checksum); ++i)
+            hash = (hash ^ bytes[i]) * 16777619u;
+        saved.checksum = hash;
+        fakeNvs["settings"] = std::vector<uint8_t>(bytes, bytes + sizeof(saved));
+        TunablesStore::init();
+        const auto customTones = TunablesStore::read();
+        check(customTones.audio.toneMinHz == 600 && customTones.audio.toneMaxHz == 1800 &&
+                  customTones.audio.sinkToneHz == 300,
+              "modern current settings preserve deliberately selected legacy tone values");
+        saved.value.fusion = {.97f, 3.5f, 1e-6f, .12f, 998, .5f};
+        hash = 2166136261u;
+        for (size_t i = 0; i < offsetof(Saved, checksum); ++i)
+            hash = (hash ^ bytes[i]) * 16777619u;
+        saved.checksum = hash;
+        fakeNvs["settings"] = std::vector<uint8_t>(bytes, bytes + sizeof(saved));
+        TunablesStore::init();
+        check(near(TunablesStore::read().fusion.kfAccelBiasVar, 1e-2f, 1e-5f) &&
+                  TunablesStore::read().fusion.qnhHpa == 998,
+              "previous sensitive factory profile upgrades bias adaptation only");
+        saved.value.fusion = {.97f, 3.5f, 1e-2f, .12f, 998, .5f};
+        hash = 2166136261u;
+        for (size_t i = 0; i < offsetof(Saved, checksum); ++i)
+            hash = (hash ^ bytes[i]) * 16777619u;
+        saved.checksum = hash;
+        fakeNvs["settings"] = std::vector<uint8_t>(bytes, bytes + sizeof(saved));
+        TunablesStore::init();
+        check(near(TunablesStore::read().fusion.kfAccelVar, 5.0f, .0001f) &&
+                  near(TunablesStore::read().fusion.kfAccelBiasVar, 1e-2f, 1e-5f) &&
+                  TunablesStore::read().fusion.qnhHpa == 998,
+              "current factory profile upgrades acceleration covariance without changing QNH");
+        saved.value.fusion.kfAccelVar = 6;
+        hash = 2166136261u;
+        for (size_t i = 0; i < offsetof(Saved, checksum); ++i)
+            hash = (hash ^ bytes[i]) * 16777619u;
+        saved.checksum = hash;
+        fakeNvs["settings"] = std::vector<uint8_t>(bytes, bytes + sizeof(saved));
+        TunablesStore::init();
+        check(TunablesStore::read().fusion.kfAccelVar == 6,
+              "custom fusion settings are preserved during profile migration");
+        fakeNvs = original;
+        TunablesStore::init();
+    }
+    {
+        struct HistoricalAudioParams {
+            float climbDeadbandMps, climbMaxMps, sinkAlarmMps;
+            int toneMinHz, toneMaxHz, sinkToneHz;
+            float strongSinkMps, hysteresisMps;
+            int volume, periodMinMs, periodMaxMs;
+            bool weakLift;
+        };
+        struct HistoricalTunables {
+            FusionParams fusion;
+            HistoricalAudioParams audio;
+        };
+        struct SavedV3 {
+            uint32_t version;
+            HistoricalTunables value;
+            uint32_t checksum;
+        };
+        struct FusionV2 {
+            float alpha, accelVar, biasVar, baroVar, qnh;
+        };
+        struct ValueV2 {
+            FusionV2 fusion;
+            HistoricalAudioParams audio;
+        };
+        struct SavedV2 {
+            uint32_t version;
+            ValueV2 value;
+            uint32_t checksum;
+        };
+        static_assert(sizeof(SavedV3) == 80, "test must match settings_v3 layout");
+        static_assert(sizeof(SavedV2) == 76, "test must match settings_v2 layout");
+        const auto original = fakeNvs;
+        auto storeRecord = [](const char* key, auto& record) {
+            using Record = std::remove_reference_t<decltype(record)>;
+            uint32_t hash = 2166136261u;
+            const auto* bytes = reinterpret_cast<const uint8_t*>(&record);
+            for (size_t i = 0; i < offsetof(Record, checksum); ++i)
+                hash = (hash ^ bytes[i]) * 16777619u;
+            record.checksum = hash;
+            fakeNvs[key] = std::vector<uint8_t>(bytes, bytes + sizeof(record));
+        };
+        auto expectHistoricalMigration = [](float qnh, int volume) {
+            const auto loaded = TunablesStore::read();
+            check(near(loaded.fusion.kfAccelVar, 5.0f, .0001f) &&
+                      near(loaded.fusion.kfBaroVar, .12f, .0001f) &&
+                      near(loaded.fusion.kAdaptFactor, .5f, .0001f) &&
+                      loaded.fusion.qnhHpa == qnh && loaded.audio.volume == volume,
+                  "historical settings migrate without losing QNH or audio");
+            check(fakeNvs["settings"].size() == 84,
+                  "historical settings are canonicalized into the current record");
+        };
+        auto storeFloat = [](const char* key, float value) {
+            const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
+            fakeNvs[key] = std::vector<uint8_t>(bytes, bytes + sizeof(value));
+        };
+        auto storeInt = [](const char* key, int value) {
+            const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
+            fakeNvs[key] = std::vector<uint8_t>(bytes, bytes + sizeof(value));
+        };
+
+        SavedV3 v3{};
+        v3.version = 3;
+        const auto current = TunablesStore::read();
+        v3.value.fusion = current.fusion;
+        v3.value.audio = {
+            current.audio.climbDeadbandMps, current.audio.climbMaxMps,   current.audio.sinkAlarmMps,
+            current.audio.toneMinHz,        current.audio.toneMaxHz,     current.audio.sinkToneHz,
+            current.audio.strongSinkMps,    current.audio.hysteresisMps, current.audio.volume,
+            current.audio.periodMinMs,      current.audio.periodMaxMs,   current.audio.weakLift};
+        v3.value.fusion = {.98f, 7.01f, 1e-6f, .2804f, 996, 1.0f};
+        v3.value.audio.volume = 61;
+        fakeNvs.clear();
+        storeRecord("settings_v3", v3);
+        TunablesStore::init();
+        expectHistoricalMigration(996, 61);
+
+        SavedV3 fullV2 = v3;
+        fullV2.version = 2;
+        fullV2.value.fusion.qnhHpa = 995;
+        fullV2.value.audio.volume = 62;
+        fakeNvs.clear();
+        storeRecord("settings_v2", fullV2);
+        TunablesStore::init();
+        expectHistoricalMigration(995, 62);
+
+        SavedV2 oldV2{};
+        oldV2.version = 2;
+        oldV2.value.fusion = {.98f, 7.01f, 1e-6f, .2804f, 994};
+        oldV2.value.audio = v3.value.audio;
+        oldV2.value.audio.volume = 63;
+        fakeNvs.clear();
+        storeRecord("settings_v2", oldV2);
+        TunablesStore::init();
+        expectHistoricalMigration(994, 63);
+
+        SavedV3 invalid = v3;
+        invalid.value.fusion.kfAccelVar = 0;
+        invalid.value.fusion.qnhHpa = 990;
+        invalid.value.audio.volume = 64;
+        fakeNvs.clear();
+        storeRecord("settings_v3", invalid);
+        TunablesStore::init();
+        check(near(TunablesStore::read().fusion.kfAccelVar, VarioTuning::KF_ACCEL_VAR, .0001f) &&
+                  TunablesStore::read().fusion.qnhHpa == 1013.25f &&
+                  TunablesStore::read().audio.volume == 100,
+              "invalid historical records cannot partially replace valid defaults");
+
+        fakeNvs.clear();
+        SavedV3 malformed = v3;
+        storeRecord("settings_v3", malformed);
+        storeRecord("settings_v2", fullV2);
+        fakeNvs["settings_v3"].back() ^= 1;
+        TunablesStore::init();
+        check(TunablesStore::read().fusion.qnhHpa == 1013.25f,
+              "malformed newer historical record does not resurrect settings_v2");
+
+        fakeNvs.clear();
+        SavedV3 malformedV2 = fullV2;
+        storeRecord("settings_v2", malformedV2);
+        fakeNvs["settings_v2"].back() ^= 1;
+        storeFloat("f_qnh", 991);
+        TunablesStore::init();
+        check(TunablesStore::read().fusion.qnhHpa == 1013.25f,
+              "malformed settings_v2 does not resurrect individual keys");
+
+        fakeNvs.clear();
+        storeFloat("f_alpha", .98f);
+        storeFloat("f_kfA", 7.01f);
+        storeFloat("f_kfAB", 1e-6f);
+        storeFloat("f_kfBaro", .2804f);
+        storeFloat("f_qnh", 993);
+        storeFloat("a_dead", .1f);
+        storeFloat("a_cmax", 5);
+        storeFloat("a_sink", -2);
+        storeInt("a_tmin", 700);
+        storeInt("a_tmax", 2200);
+        storeInt("a_stone", 450);
+        TunablesStore::init();
+        expectHistoricalMigration(993, 100);
+
+        fakeNvs.clear();
+        storeFloat("f_qnh", 992);
+        TunablesStore::init();
+        expectHistoricalMigration(992, 100);
+
+        fakeNvs.clear();
+        storeFloat("f_qnh", 991);
+        storeFloat("a_sink", -6);
+        TunablesStore::init();
+        expectHistoricalMigration(991, 100);
+        check(TunablesStore::read().audio.sinkAlarmMps == -6 &&
+                  TunablesStore::read().audio.strongSinkMps == 0,
+              "legacy sink override disables unavailable strong-sink audio safely");
+
+        fakeNvs = original;
+        TunablesStore::init();
+    }
+    for (uint32_t origin : {0u, 0xffff0000u}) {
+        BaroVarioRegression r;
+        for (unsigned i = 0; i < 1000; ++i)
+            r.addSample(500 + 1.5f * i * .01f, origin + i * 10000, 3000000, 12);
+        check(r.samplesUsed() == 301 && r.spanUs() == 3000000,
+              "regression really covers 3 s at 100 Hz through ring/time wrap");
+        check(near(r.climbRateMps(), 1.5f, .005f),
+              "full-window regression preserves constant climb");
+        r.rebase(1.02f, 100);
+        r.addSample(1.02f * 515 + 100, origin + 10000000, 3000000, 12);
+        check(near(r.climbRateMps(), 1.53f, .01f),
+              "rebase transforms every slot of the larger ring");
+        r.reset();
+        check(!r.ready() && r.spanUs() == 0 && r.samplesUsed() == 0,
+              "regression reset clears age and sample count");
+    }
+    for (float rate : {-.05f, .05f, -3.0f, 3.0f}) {
+        AltitudeKalman k;
+        k.seed(1000, rate, .35f);
+        for (int i = 1; i <= 1000; ++i) {
+            k.predict(0, .01f, 2.5f, .0001f, 1);
+            k.correct(1000 + rate * i * .01f, .35f);
+        }
+        const float before = k.climbRateMps();
+        k.correct(k.altitudeM() + 40, .35f);
+        check(fabsf(k.climbRateMps() - before) < .12f,
+              "isolated 40 m baro spike cannot reset an airborne vario to zero");
+        for (int i = 1001; i <= 1400; ++i) {
+            k.predict(0, .01f, 2.5f, .0001f, 1);
+            k.correct(1000 + rate * i * .01f, .35f);
+        }
+        check(near(k.climbRateMps(), rate, .04f), "baro spike recovery retains true lift and sink");
+    }
+    {
+        AltitudeKalman k;
+        k.seed(800, 2, .35f);
+        for (float bad : {NAN, INFINITY, -1.0f}) {
+            k.predict(0, .01f, 2.5f, .0001f, bad);
+            k.predict(0, .01f, bad, .0001f, 1);
+            k.correct(1000, bad);
+        }
+        check(near(k.altitudeM(), 800, .0001f) && near(k.climbRateMps(), 2, .0001f),
               "nonfinite or negative uncertainty cannot poison filter state");
-        for (int i=0; i<100000; ++i) {
-            const float dt = i%7==0 ? .02f : .01f;
-            k.predict(0,dt,2.5f,.0001f,1);
-            k.correct(800+.05f*sinf(i*.05f),i%19==0 ? 1e-4f : .35f);
+        for (int i = 0; i < 100000; ++i) {
+            const float dt = i % 7 == 0 ? .02f : .01f;
+            k.predict(0, dt, 2.5f, .0001f, 1);
+            k.correct(800 + .05f * sinf(i * .05f), i % 19 == 0 ? 1e-4f : .35f);
         }
-        check(isfinite(k.altitudeM()) && isfinite(k.climbRateMps()) &&
-              k.kalmanGain(.35f)>=0 && k.kalmanGain(.35f)<=1,
+        check(isfinite(k.altitudeM()) && isfinite(k.climbRateMps()) && k.kalmanGain(.35f) >= 0 &&
+                  k.kalmanGain(.35f) <= 1,
               "long irregular-rate Joseph updates remain finite with bounded variance");
     }
     {
         AttitudeFilter attitude;
-        float previous=0, maxVertical=0;
-        attitude.update(0,0,1,0,0,0,.01f,.98f);
-        for (int i=1; i<=3000; ++i) {
-            const float angle=1.04719755f*sinf(i*.01f*1.2f);
-            const float gyro=(angle-previous)/.01f;
-            attitude.update(0,sinf(angle),cosf(angle),gyro,0,0,.01f,.98f);
-            maxVertical=fmaxf(maxVertical,fabsf(attitude.earthZAccelMps2(0,sinf(angle),cosf(angle),0)));
-            previous=angle;
+        float previous = 0, maxVertical = 0;
+        attitude.update(0, 0, 1, 0, 0, 0, .01f, .98f);
+        for (int i = 1; i <= 3000; ++i) {
+            const float angle = 1.04719755f * sinf(i * .01f * 1.2f);
+            const float gyro = (angle - previous) / .01f;
+            attitude.update(0, sinf(angle), cosf(angle), gyro, 0, 0, .01f, .98f);
+            maxVertical =
+                fmaxf(maxVertical, fabsf(attitude.earthZAccelMps2(0, sinf(angle), cosf(angle), 0)));
+            previous = angle;
         }
-        check(maxVertical<.005f,"ideal repeated 60 degree tilts do not create earth-Z acceleration");
+        check(maxVertical < .005f,
+              "ideal repeated 60 degree tilts do not create earth-Z acceleration");
         // Gravity and real vertical acceleration both rotate into body axes.
-        const float a=attitude.earthZAccelMps2(0,1.1f*sinf(previous),1.1f*cosf(previous),0);
-        check(near(a,.980665f,.01f),"vertical acceleration remains active while tilted");
+        const float a =
+            attitude.earthZAccelMps2(0, 1.1f * sinf(previous), 1.1f * cosf(previous), 0);
+        check(near(a, .980665f, .01f), "vertical acceleration remains active while tilted");
     }
     {
         struct LegacyAudioParams {
@@ -124,79 +416,103 @@ void runStabilityChecks() {
             int volume, periodMinMs, periodMaxMs;
             bool weakLift;
         };
-        struct LegacyTunables { FusionParams fusion; LegacyAudioParams audio; };
-        struct LegacySaved { LegacyTunables value; uint32_t checksum; };
-        static_assert(sizeof(LegacySaved)==76,"test must match previous settings layout");
-        const auto original=fakeNvs;
+        struct LegacyTunables {
+            FusionParams fusion;
+            LegacyAudioParams audio;
+        };
+        struct LegacySaved {
+            LegacyTunables value;
+            uint32_t checksum;
+        };
+        static_assert(sizeof(LegacySaved) == 76, "test must match previous settings layout");
+        const auto original = fakeNvs;
         LegacySaved legacy{};
-        legacy.value.fusion=TunablesStore::read().fusion;
-        legacy.value.audio={.2f,6.0f,-2.0f,800,1800,400,-6.0f,.1f,77,100,700,true};
-        uint32_t hash=2166136261u;
-        const auto* bytes=reinterpret_cast<const uint8_t*>(&legacy);
-        for (size_t i=0;i<offsetof(LegacySaved,checksum);++i)
-            hash=(hash^bytes[i])*16777619u;
-        legacy.checksum=hash;
-        fakeNvs["settings"]=std::vector<uint8_t>(bytes,bytes+sizeof(legacy));
+        legacy.value.fusion = TunablesStore::read().fusion;
+        legacy.value.audio = {.2f, 6.0f, -2.0f, 800, 1800, 400, -6.0f, .1f, 77, 100, 700, true};
+        uint32_t hash = 2166136261u;
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&legacy);
+        for (size_t i = 0; i < offsetof(LegacySaved, checksum); ++i)
+            hash = (hash ^ bytes[i]) * 16777619u;
+        legacy.checksum = hash;
+        fakeNvs["settings"] = std::vector<uint8_t>(bytes, bytes + sizeof(legacy));
         TunablesStore::init();
-        const auto migrated=TunablesStore::read();
-        check(migrated.audio.volume==77 && migrated.audio.weakLift &&
-              migrated.audio.climbMaxMps==6 && !migrated.audio.altitudeAlertEnabled &&
-              migrated.audio.altitudeLimitM==2500 && migrated.audio.altitudeWarningMarginM==100,
+        const auto migrated = TunablesStore::read();
+        check(migrated.audio.volume == 77 && migrated.audio.weakLift &&
+                  migrated.audio.climbMaxMps == 6 && !migrated.audio.altitudeAlertEnabled &&
+                  migrated.audio.altitudeLimitM == 2500 &&
+                  migrated.audio.altitudeWarningMarginM == 100,
               "previous single settings record migrates without losing user values");
-        check(fakeNvs["settings"].size()==84,"legacy settings record is rewritten in current layout");
-        fakeNvs=original;
+        check(fakeNvs["settings"].size() == 84,
+              "legacy settings record is rewritten in current layout");
+        fakeNvs = original;
         TunablesStore::init();
     }
     {
-        const auto original=fakeNvs;
-        auto settings=TunablesStore::read();
-        settings.fusion.qnhHpa=997; settings.fusion.kfAccelVar=6;
-        settings.fusion.kfBaroVar=.8f; settings.audio.volume=67;
-        settings.audio.sinkToneHz=555;
-        settings.audio.altitudeAlertEnabled=true;
-        settings.audio.altitudeLimitM=2750;
-        settings.audio.altitudeWarningMarginM=150;
+        const auto original = fakeNvs;
+        auto settings = TunablesStore::read();
+        settings.fusion.qnhHpa = 997;
+        settings.fusion.kfAccelVar = 6;
+        settings.fusion.kfBaroVar = .8f;
+        settings.audio.volume = 67;
+        settings.audio.sinkToneHz = 555;
+        settings.audio.altitudeAlertEnabled = true;
+        settings.audio.altitudeLimitM = 2750;
+        settings.audio.altitudeWarningMarginM = 150;
         fakeNvs.clear();
-        check(TunablesStore::write(settings),"single settings record accepts fusion and audio together");
-        check(fakeNvs.size()==1 && fakeNvs["settings"].size()==84,
-              "only one unversioned settings record is stored");
+        check(TunablesStore::write(settings),
+              "single settings record accepts fusion and audio together");
+        check(fakeNvs.size() == 2 && fakeNvs["settings"].size() == 84 &&
+                  fakeNvs["f_imuOn"].size() == 1,
+              "one unversioned settings record and one independent IMU flag are stored");
         TunablesStore::init();
-        auto loaded=TunablesStore::read();
-        check(loaded.fusion.qnhHpa==997 && loaded.fusion.kfAccelVar==6 &&
-              loaded.fusion.kfBaroVar==.8f && loaded.audio.volume==67 &&
-              loaded.audio.sinkToneHz==555 && loaded.audio.altitudeAlertEnabled &&
-              loaded.audio.altitudeLimitM==2750 && loaded.audio.altitudeWarningMarginM==150,
+        auto loaded = TunablesStore::read();
+        check(loaded.fusion.qnhHpa == 997 && loaded.fusion.kfAccelVar == 6 &&
+                  loaded.fusion.kfBaroVar == .8f && loaded.audio.volume == 67 &&
+                  loaded.audio.sinkToneHz == 555 && loaded.audio.altitudeAlertEnabled &&
+                  loaded.audio.altitudeLimitM == 2750 && loaded.audio.altitudeWarningMarginM == 150,
               "single settings record survives reload without section loss");
-        for (float invalid : {NAN,INFINITY,-501.0f,9001.0f}) {
-            auto invalidSettings=loaded; invalidSettings.audio.altitudeLimitM=invalid;
-            check(!TunablesStore::write(invalidSettings),"altitude limit validation actually runs");
+        for (float invalid : {NAN, INFINITY, -501.0f, 9001.0f}) {
+            auto invalidSettings = loaded;
+            invalidSettings.audio.altitudeLimitM = invalid;
+            check(!TunablesStore::write(invalidSettings),
+                  "altitude limit validation actually runs");
         }
-        for (float invalid : {NAN,INFINITY,19.0f,1001.0f}) {
-            auto invalidSettings=loaded; invalidSettings.audio.altitudeWarningMarginM=invalid;
-            check(!TunablesStore::write(invalidSettings),"altitude margin validation actually runs");
+        for (float invalid : {NAN, INFINITY, 19.0f, 1001.0f}) {
+            auto invalidSettings = loaded;
+            invalidSettings.audio.altitudeWarningMarginM = invalid;
+            check(!TunablesStore::write(invalidSettings),
+                  "altitude margin validation actually runs");
         }
-        for (float invalid : {NAN,INFINITY,-1.0f,10.1f}) {
-            auto invalidSettings=loaded; invalidSettings.fusion.kAdaptFactor=invalid;
-            check(!TunablesStore::write(invalidSettings),"adaptive factor validation actually runs");
+        for (float invalid : {NAN, INFINITY, -1.0f, 10.1f}) {
+            auto invalidSettings = loaded;
+            invalidSettings.fusion.kAdaptFactor = invalid;
+            check(!TunablesStore::write(invalidSettings),
+                  "adaptive factor validation actually runs");
         }
-        fakeNvs["obsolete"]={1,2,3};
-        fakeNvs["settings"][8]^=0x40;
+        fakeNvs["obsolete"] = {1, 2, 3};
+        fakeNvs["settings"][8] ^= 0x40;
         TunablesStore::init();
-        check(TunablesStore::read().fusion.qnhHpa==1013.25f,
+        check(TunablesStore::read().fusion.qnhHpa == 1013.25f,
               "corrupt single settings record falls back to defaults");
-        check(fakeNvs.size()==1 && fakeNvs["settings"].size()==84,
-              "obsolete records are replaced by one canonical settings record");
-        fakeNvs=original;
+        check(fakeNvs["settings"].size() == 84 &&
+                  fakeNvs["obsolete"] == std::vector<uint8_t>({1, 2, 3}),
+              "corrupt settings replaced atomically without erasing other keys");
+        fakeNvs = original;
         TunablesStore::init();
     }
-    for (float variance : {.1f,.35f,1.4f}) {
-        check(fmaxf(variance,VarioTuning::KF_BARO_VAR_FLOOR)==variance,
+    for (float variance : {.1f, .35f, 1.4f}) {
+        check(fmaxf(variance, VarioTuning::KF_BARO_VAR_FLOOR) == variance,
               "valid user barometer uncertainty is not silently clamped to 0.35");
-        const auto old=simulate(1.2f,variance), current=simulate(VarioTuning::BARO_PRESSURE_LPF_TAU_S,variance);
-        printf("SYNTHETIC R=%.2f old/current: quiet RMS %.3f/%.3f m/s, post-stop RMS %.3f/%.3f m/s\n",
-               variance,old.quietRms,current.quietRms,old.tailRms,current.tailRms);
-        check(current.tailRms<old.tailRms*.8,"short baro prefilter reduces stop tail on identical synthetic data");
-        check(current.quietRms<.15,"short baro prefilter retains bounded quiet noise in synthetic test");
-        check(near(current.weakLift,.05f,.005f),"weak constant lift is not hidden by adaptive filter");
+        const auto old = simulate(1.2f, variance),
+                   current = simulate(VarioTuning::BARO_PRESSURE_LPF_TAU_S, variance);
+        printf(
+            "SYNTHETIC R=%.2f old/current: quiet RMS %.3f/%.3f m/s, post-stop RMS %.3f/%.3f m/s\n",
+            variance, old.quietRms, current.quietRms, old.tailRms, current.tailRms);
+        check(current.tailRms < old.tailRms * .8,
+              "short baro prefilter reduces stop tail on identical synthetic data");
+        check(current.quietRms < .15,
+              "short baro prefilter retains bounded quiet noise in synthetic test");
+        check(near(current.weakLift, .05f, .005f),
+              "weak constant lift is not hidden by adaptive filter");
     }
 }

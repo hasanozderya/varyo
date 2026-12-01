@@ -1,0 +1,110 @@
+#define VARIO_ENABLE_GPS 1
+#include "config.h"
+#include "display.h"
+#include "U8g2lib.h"
+#include <stdio.h>
+
+uint64_t fakeUs = 0;
+int fakeU8g2BoundsErrors = 0;
+int fakeU8g2DrawCalls = 0;
+BleLinkState fakeLink;
+
+namespace SharedState {
+BleLinkState readLink() { return fakeLink; }
+}
+
+int main() {
+    Display display;
+    if (!display.begin()) return 1;
+    display.setSleep(true);
+    if (fakeU8g2PowerSave != 1) return 11;
+    display.setSleep(false);
+    if (fakeU8g2PowerSave != 0) return 12;
+    if (fakeU8g2Driver != 2 || fakeU8g2Contrast != 64) {
+        puts("FAIL: ST7565R must use the 1/9-bias driver at contrast 16");
+        return 3;
+    }
+
+    VarioState state{};
+    state.baroOk = true;
+    state.outputReady = true;
+    state.altitudeM = -500;
+    state.climbRateMps = 123.4f;
+    state.flightMode = 1;
+    state.pitchDeg = -180;
+    state.rollDeg = 180;
+    GpsState gps{};
+    gps.fix = gps.motionValid = true;
+    gps.satellites = 99;
+    gps.altitudeValid = true;
+    gps.altitudeM = 123;
+    gps.speedMps = 12.3f;
+    gps.courseDeg = 84;
+    fakeU8g2Text.clear();
+    fakeU8g2TextDraws.clear();
+    display.render(state, gps);
+
+    const auto printed = [](const char* text) {
+        for (const auto& value : fakeU8g2Text) if (value == text) return true;
+        return false;
+    };
+    const auto iconAt = [](int x) {
+        for (const auto& icon : fakeU8g2Xbms)
+            if (icon.x == x && icon.y == 1 && icon.width == 8 && icon.height == 8)
+                return true;
+        return false;
+    };
+    if (!printed("ALT:-500m") || !printed("GPS:123m") ||
+        !printed("SPD:12.3") || !printed("HDG:84")) {
+        puts("FAIL: ST7565R labels must consistently show a colon and value");
+        return 4;
+    }
+    for (const auto& text : fakeU8g2TextDraws) {
+        if (text.y == 9 && text.x + (int)text.text.size() * 6 > 44) {
+            puts("FAIL: ST7565R header text must reserve GPS/Bluetooth icon area");
+            return 8;
+        }
+    }
+
+    fakeUs = 700000;
+    fakeLink.connected = true;
+    fakeU8g2Xbms.clear();
+    display.render(state, gps);
+    if (!iconAt(44) || !iconAt(55)) {
+        puts("FAIL: active GPS and Bluetooth icons must remain visible");
+        return 5;
+    }
+
+    fakeLink.connected = false;
+    gps.fix = false;
+    fakeU8g2Xbms.clear();
+    display.render(state, gps);
+    if (!fakeU8g2Xbms.empty()) {
+        puts("FAIL: inactive GPS and Bluetooth icons must blink off");
+        return 6;
+    }
+
+    fakeUs = 200000;
+    display.render(state, gps);
+    if (!iconAt(44) || !iconAt(55)) {
+        puts("FAIL: inactive GPS and Bluetooth icons must blink on together");
+        return 7;
+    }
+
+    fakeUs = (uint64_t)4294966717ULL * 1000ULL;
+    fakeU8g2Xbms.clear();
+    display.render(state, gps);
+    if (!fakeU8g2Xbms.empty()) {
+        puts("FAIL: blink off phase must be stable before millis rollover");
+        return 9;
+    }
+    fakeUs = 205000;
+    display.render(state, gps);
+    if (!iconAt(44) || !iconAt(55)) {
+        puts("FAIL: blink on phase must continue after millis rollover");
+        return 10;
+    }
+    if (!fakeU8g2DrawCalls || fakeU8g2BoundsErrors) return 2;
+    puts("PASS: ST7565R renderer stays within the rotated 64-dot width");
+    return 0;
+}

@@ -4,6 +4,22 @@
 #include <math.h>
 #include <algorithm>
 #include <assert.h>
+#include <string>
+class String : public std::string {
+public:
+    using std::string::string;
+    using std::string::operator=;
+    String(const std::string& value) : std::string(value) {}
+};
+struct EspHost {
+    uint32_t getFreeHeap() const { return 200000; }
+    uint32_t getMinFreeHeap() const { return 150000; }
+};
+inline EspHost ESP;
+#define OUTPUT 1
+#define HIGH 1
+inline void pinMode(int, int) {}
+inline void digitalWrite(int, int) {}
 using std::min;
 using std::max;
 #define PI 3.14159265358979323846

@@ -14,7 +14,13 @@ constexpr TickType_t I2C_MUTEX_TIMEOUT = pdMS_TO_TICKS(50);
 } // namespace Timing
 
 namespace VarioDebug {
-constexpr bool SERIAL_CSV = false;
+#ifndef DEBUG_AXIS
+    #define DEBUG_AXIS 0
+#endif
+
+constexpr bool SERIAL_CSV = true;
 constexpr uint32_t SERIAL_CSV_HZ = 12;
 constexpr bool MUTE_BUZZER_DURING_DIAG = false;
+constexpr bool AXIS = DEBUG_AXIS != 0;
+constexpr uint32_t AXIS_HZ = 50;
 } // namespace VarioDebug

@@ -1,10 +1,12 @@
 #include "boot_sync.h"
+
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+
 #include <atomic>
 
 namespace {
-    std::atomic<bool> s_sensorsReady{false};
+std::atomic<bool> s_sensorsReady{false};
 }
 
 void BootSync::markSensorsReady() {

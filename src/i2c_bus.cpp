@@ -1,13 +1,17 @@
 #include "i2c_bus.h"
+
 #include "config.h"
+
 #include <atomic>
 
 namespace {
-    SemaphoreHandle_t s_mutex = nullptr;
-    std::atomic<uint32_t> s_cycleUs{0};
-}
+SemaphoreHandle_t s_mutex = nullptr;
+std::atomic<uint32_t> s_cycleUs{0};
+} // namespace
 
-void I2CBus::sensorCycleComplete() { s_cycleUs = micros(); }
+void I2CBus::sensorCycleComplete() {
+    s_cycleUs = micros();
+}
 
 bool I2CBus::displayWindow() {
     const uint32_t done = s_cycleUs;
@@ -27,7 +31,8 @@ void I2CBus::begin() {
 
 bool I2CBus::ping(uint8_t addr, TickType_t timeout) {
     I2CLockGuard lock(timeout);
-    if (!lock.ok()) return false;
+    if (!lock.ok())
+        return false;
     Wire.beginTransmission(addr);
     const uint8_t result = Wire.endTransmission();
     return result == 0;
@@ -35,19 +40,24 @@ bool I2CBus::ping(uint8_t addr, TickType_t timeout) {
 
 bool I2CBus::recover() {
     I2CLockGuard lock(0);
-    if (!lock.ok() || digitalRead(Pins::I2C_SDA) != LOW) return false;
+    if (!lock.ok() || digitalRead(Pins::I2C_SDA) != LOW)
+        return false;
     Wire.end();
     pinMode(Pins::I2C_SDA, INPUT_PULLUP);
     pinMode(Pins::I2C_SCL, OUTPUT_OPEN_DRAIN);
     digitalWrite(Pins::I2C_SCL, HIGH);
     for (unsigned i = 0; i < 9 && digitalRead(Pins::I2C_SDA) == LOW; ++i) {
-        digitalWrite(Pins::I2C_SCL, LOW); delayMicroseconds(5);
-        digitalWrite(Pins::I2C_SCL, HIGH); delayMicroseconds(5);
+        digitalWrite(Pins::I2C_SCL, LOW);
+        delayMicroseconds(5);
+        digitalWrite(Pins::I2C_SCL, HIGH);
+        delayMicroseconds(5);
     }
     // STOP, then restore the same configured bus; no guessed extra pins.
     pinMode(Pins::I2C_SDA, OUTPUT_OPEN_DRAIN);
-    digitalWrite(Pins::I2C_SDA, LOW); delayMicroseconds(5);
-    digitalWrite(Pins::I2C_SCL, HIGH); delayMicroseconds(5);
+    digitalWrite(Pins::I2C_SDA, LOW);
+    delayMicroseconds(5);
+    digitalWrite(Pins::I2C_SCL, HIGH);
+    delayMicroseconds(5);
     digitalWrite(Pins::I2C_SDA, HIGH);
     Wire.begin(Pins::I2C_SDA, Pins::I2C_SCL);
     Wire.setClock(Timing::I2C_CLOCK_HZ);
@@ -60,5 +70,6 @@ bool I2CBus::lock(TickType_t timeout) {
 }
 
 void I2CBus::unlock() {
-    if (s_mutex) xSemaphoreGive(s_mutex);
+    if (s_mutex)
+        xSemaphoreGive(s_mutex);
 }
