@@ -40,14 +40,15 @@ değişir:
 |---|---:|---:|---|
 | MPU6050 | ±8 g | 4096 count/g | `ACCEL_CONFIG (0x1C)=0x10` |
 | LSM6DS3 / LSM6DS3TR-C / LSM6DSOX | ±8 g | 0.000244 g/count | `CTRL1_XL (0x10)=0x4C` (104 Hz ODR) |
-| BMI160 / BMX160 | ±4 g | 8192 count/g | `ACC_CONF (0x40)=0x28` 100 Hz ODR; `ACC_RANGE (0x41)=0x05` aralığı seçer |
+| BMI160 / BMX160 | ±4 g | 8192 count/g | `ACC_CONF (0x40)=0x29` 200 Hz ODR; `ACC_RANGE (0x41)=0x05` aralığı seçer |
 | BMI270 | ±8 g | 4096 count/g | Sürücü yapılandırması: 100 Hz ODR, ±8 g |
 | BNO055 | ±8 g | 980.665 count/g | `ACC_CONFIG (0x08)=0x0E` |
 
-BMI160/BMX160'da `0x40=0x28` örnekleme hızını 100 Hz olarak seçer; ±4 g
-aralığını ayrı `0x41=0x05` register'ı seçer. ±500 °/s jiroskop aralığı tüm
-sürücülerde korunur. BNO055, cihazın kendi yönelim sonucunu kullanmaz; projenin
-mevcut yönelim ve Kalman zincirine ham AMG ivme/jiroskop verisi verir.
+BMI160/BMX160'da `0x40=0x29` ivmeölçer örnekleme hızını 200 Hz olarak seçer;
+100 Hz füzyon görevi en son hazır örneği okur, ara örnekler FIFO'da tutulmaz.
+±4 g aralığını ayrı `0x41=0x05` register'ı seçer. ±500 °/s jiroskop aralığı
+tüm sürücülerde korunur. BNO055, cihazın kendi yönelim sonucunu kullanmaz;
+projenin mevcut yönelim ve Kalman zincirine ham AMG ivme/jiroskop verisi verir.
 
 Sabit ivmeölçer offset ve scale katsayıları
 [`ImuFusionConfig`](../imus/ImuFusion.h) içindeki `accelOffsetG` ve
@@ -61,7 +62,14 @@ kullanın. Araç 115200 baud üzerinden `@IMU_AXIS` akışındaki ham sayaçlar�
 bakacak şekilde sırayla konumlandırmanızı ister ve sonuçları config'e kopyalanacak
 satırlar olarak verir. `pyserial` kurulu Python ortamında
 `python tools\calibrate_accel.py --port COM5` komutuyla çalıştırın; COM5'i
-cihazın seri portuyla değiştirin. Seri portu kullanan başka bir terminali kapatın.
+cihazın seri portuyla değiştirin. Araç ham sensör eksenlerinde hesaplanan
+katsayıları firmware'in kullandığı fusion eksenlerine dönüştürür. Varsayılan
+`INVERT_AX/AY/AZ=0` değerlerini kullanır; firmware'de bu bayraklardan biri
+`1` ise komuta sırasıyla `--invert-ax`, `--invert-ay` veya `--invert-az`
+ekleyin. Çıktıda gösterilen bayrakların cihazın derlemesiyle eşleştiğini
+doğrulayın. Seri portu kullanan başka bir terminali kapatın.
+Aracın eski sürümünden doğrudan kopyalanan sensör ekseni katsayılarını yeniden
+hesaplayın; bunlar firmware'in fusion ekseni katsayılarıyla aynı değildir.
 
 Uygulamadaki zemin kalibrasyonu, sabit örneklerden üç eksenli gyro bias'ını
 hesaplar ve bias'larla kalibrasyon sıcaklığını her sensör tipi için ayrı NVS

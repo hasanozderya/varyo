@@ -42,9 +42,41 @@ static void checkStaticTilt(float axG, float ayG, float expectedPitchRad, float 
           message);
 }
 
+static void checkSixFaceCalibration() {
+    const float counts[6][3] = {
+        {8200, -400, 600}, {-7800, -400, 600}, {200, 7800, 600},
+        {200, -8600, 600}, {200, -400, 9000}, {200, -400, -7800}};
+    const float expected[6][3] = {
+        {0, -1, 0}, {0, 1, 0}, {-1, 0, 0}, {1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (unsigned flags = 0; flags < 8; ++flags) {
+        ImuFusionConfig config = identityCalibrationConfig();
+        config.invertAx = (flags & 1) != 0;
+        config.invertAy = (flags & 2) != 0;
+        config.invertAz = (flags & 4) != 0;
+        config.accelOffsetG[0] = config.invertAx ? -.048828f : .048828f;
+        config.accelOffsetG[1] = config.invertAy ? .024414f : -.024414f;
+        config.accelOffsetG[2] = config.invertAz ? -.073242f : .073242f;
+        config.accelScale[0] = .999024f;
+        config.accelScale[1] = 1.024000f;
+        config.accelScale[2] = .975238f;
+        ImuFusion fusion(config);
+        for (unsigned i = 0; i < 6; ++i) {
+            const auto axes = fusion.correctAxes(counts[i][0] / 8192.0f,
+                                                 counts[i][1] / 8192.0f,
+                                                 counts[i][2] / 8192.0f, 0, 0, 0);
+            check(near(axes.axG, expected[i][0] * (config.invertAx ? -1 : 1), .00001f) &&
+                      near(axes.ayG, expected[i][1] * (config.invertAy ? -1 : 1), .00001f) &&
+                      near(axes.azG, expected[i][2] * (config.invertAz ? -1 : 1), .00001f),
+                  "six-face calibration output corrects fusion axes and inversions");
+        }
+    }
+}
+
 int main() {
+    checkSixFaceCalibration();
     constexpr float PI = 3.14159265358979323846f;
     ImuFusionConfig config = identityCalibrationConfig();
+    config.startupDurationS = 1.8f;
     config.lowpassCutoffHz = 15.0f;
     config.invertGx = true;
     ImuFusion fusion(config);
@@ -53,17 +85,18 @@ int main() {
         check(!fusion.update(0, 0, 1, .02f, -.03f, .01f, .01f),
               "startup calibration needs a complete stationary window");
     for (int i = 0; i < 5; ++i)
-        check(!fusion.update(0.35f, 0, 1, .02f, -.03f, .01f, .01f),
+        check(!fusion.update(0.5f, 0, 1, .02f, -.03f, .01f, .01f),
               "motion restarts startup calibration");
-    int transitionCount = 0;
-    for (int i = 0; i < 181; ++i) {
-        const bool becameReady = fusion.update(0, 0, 1, .02f, -.03f, .01f, .01f);
-        transitionCount += becameReady ? 1 : 0;
-    }
-    check(transitionCount == 1, "completed stationary window becomes ready exactly once");
+    for (int i = 0; i < 179; ++i)
+        check(!fusion.update(0, 0, 1, .02f, -.03f, .01f, .01f),
+              "motion restarts the full stationary window");
+    check(fusion.update(0, 0, 1, .02f, -.03f, .01f, .01f),
+          "completed stationary window becomes ready");
+    check(fusion.update(0, 0, 1, .02f, -.03f, .01f, .01f),
+          "update reports the persistent ready state");
     check(fusion.ready(), "startup calibration completes");
-    check(near(fusion.startupResidualGyroBiasRadS()[0], .02f, .0005f) &&
-              near(fusion.startupResidualGyroBiasRadS()[1], -.03f, .0005f) &&
+    check(near(fusion.startupResidualGyroBiasRadS()[0], .03f, .0005f) &&
+              near(fusion.startupResidualGyroBiasRadS()[1], .02f, .0005f) &&
               near(fusion.startupResidualGyroBiasRadS()[2], -.01f, .0005f),
           "startup gyro bias follows corrected gyro-axis signs");
     check(near(fusion.gravityBaselineMps2(), 9.80665f, .001f),
@@ -80,16 +113,16 @@ int main() {
               near(correctedFusion.gravityBaselineMps2(), 9.80665f, .001f),
           "configured accelerometer offset is applied to active startup fusion");
 
-    ImuFusion installedBmx160;
-    constexpr float levelBmx160AxG = 376.0f / 8192.0f;
-    constexpr float levelBmx160AyG = 413.5f / 8192.0f;
-    constexpr float levelBmx160AzG = 7941.35f / 8192.0f;
+    ImuFusionConfig levelConfig = identityCalibrationConfig();
+    levelConfig.accelOffsetG[0] = -.05f;
+    levelConfig.accelOffsetG[1] = -.10f;
+    levelConfig.accelOffsetG[2] = .02f;
+    ImuFusion levelFusion(levelConfig);
     for (int i = 0; i < 181; ++i)
-        installedBmx160.update(levelBmx160AxG, levelBmx160AyG, levelBmx160AzG, 0, 0, 0,
-                                .01f);
-    check(installedBmx160.ready() && near(installedBmx160.pitchRad(), 0, .01f) &&
-              near(installedBmx160.rollRad(), 0, .01f),
-          "stationary level BMX160 measurements produce zero pitch and roll");
+        levelFusion.update(.10f, .05f, 1.02f, 0, 0, 0, .01f);
+    check(levelFusion.ready() && near(levelFusion.pitchRad(), 0, .01f) &&
+              near(levelFusion.rollRad(), 0, .01f),
+          "stationary level measurements use configured body-axis offsets");
 
     ImuFusion highAccelStartup(identityCalibrationConfig());
     for (int i = 0; i < 200; ++i)
@@ -110,19 +143,19 @@ int main() {
         fusion.update(s, 0, c, .02f, -.03f, .01f, .01f);
     check(std::fabs(fusion.worldAccelMps2()) < .05f,
           "45 degree static tilt produces no sustained world-Z acceleration");
-    check(near(fusion.pitchRad(), -45.0f * PI / 180.0f, .03f),
-          "Mahony converges to the physical static pitch");
+    check(near(fusion.rollRad(), -45.0f * PI / 180.0f, .03f),
+          "Mahony converges to the mapped static roll");
 
-    checkStaticTilt(s, 0, -45.0f * PI / 180.0f, 0, "positive pitch tilt rotates independently");
-    checkStaticTilt(-s, 0, 45.0f * PI / 180.0f, 0, "negative pitch tilt rotates independently");
-    checkStaticTilt(0, s, 0, -45.0f * PI / 180.0f, "sensor-backward tilt rotates independently");
-    checkStaticTilt(0, -s, 0, 45.0f * PI / 180.0f, "sensor-forward tilt rotates independently");
+    checkStaticTilt(s, 0, 0, -45.0f * PI / 180.0f, "positive sensor X rotates roll independently");
+    checkStaticTilt(-s, 0, 0, 45.0f * PI / 180.0f, "negative sensor X rotates roll independently");
+    checkStaticTilt(0, s, 45.0f * PI / 180.0f, 0, "positive sensor Y rotates pitch independently");
+    checkStaticTilt(0, -s, -45.0f * PI / 180.0f, 0, "negative sensor Y rotates pitch independently");
 
-    const float beforePitch = fusion.pitchRad();
+    const float beforeRoll = fusion.rollRad();
     ImuFusionSample highG = fusion.updateSample(0.8f, 0, 1.4f, .02f, -.03f, .01f, .01f);
     check(highG.accelerometerCorrectionActive == false && near(highG.proportionalGain, 0, .0001f),
           "high-g maneuver disables accelerometer correction");
-    check(std::fabs(fusion.pitchRad() - beforePitch) < .02f,
+    check(std::fabs(fusion.rollRad() - beforeRoll) < .02f,
           "high-g sample cannot instantly pull attitude toward gravity");
     const ImuFusionSample rejected = fusion.rejectSample();
     check(rejected.ready && fusion.ready() && !rejected.accelerometerCorrectionActive &&
@@ -131,32 +164,32 @@ int main() {
 
     ImuFusion axisMappingFusion(identityCalibrationConfig());
     auto sensorAxes = axisMappingFusion.correctAxes(.1f, .2f, .9f, .01f, .02f, .03f);
-    check(near(sensorAxes.axG, .1f, .0001f) && near(sensorAxes.ayG, -.2f, .0001f) &&
-              near(sensorAxes.azG, .9f, .0001f) && near(sensorAxes.gxRadS, -.01f, .0001f) &&
-              near(sensorAxes.gyRadS, .02f, .0001f) && near(sensorAxes.gzRadS, -.03f, .0001f),
+    check(near(sensorAxes.axG, -.2f, .0001f) && near(sensorAxes.ayG, -.1f, .0001f) &&
+              near(sensorAxes.azG, .9f, .0001f) && near(sensorAxes.gxRadS, .02f, .0001f) &&
+              near(sensorAxes.gyRadS, .01f, .0001f) && near(sensorAxes.gzRadS, -.03f, .0001f),
           "sensor axes map into the fusion frame before inversion flags");
 
-    ImuFusionConfig sensorCalibrationConfig = identityCalibrationConfig();
-    sensorCalibrationConfig.accelOffsetG[0] = .01f;
-    sensorCalibrationConfig.accelOffsetG[1] = .02f;
-    sensorCalibrationConfig.accelOffsetG[2] = .03f;
-    sensorCalibrationConfig.accelScale[0] = 2.0f;
-    sensorCalibrationConfig.accelScale[1] = 3.0f;
-    sensorCalibrationConfig.accelScale[2] = 4.0f;
-    ImuFusion sensorCalibrationFusion(sensorCalibrationConfig);
-    auto sensorCalibratedAxes =
-        sensorCalibrationFusion.correctAxes(.11f, .22f, .33f, 0, 0, 0);
-    check(near(sensorCalibratedAxes.axG, .2f, .0001f) &&
-              near(sensorCalibratedAxes.ayG, -.6f, .0001f) &&
-              near(sensorCalibratedAxes.azG, 1.2f, .0001f),
-          "accelerometer offsets and scales are applied in sensor axes before mapping");
+    ImuFusionConfig bodyCalibrationConfig = identityCalibrationConfig();
+    bodyCalibrationConfig.accelOffsetG[0] = .01f;
+    bodyCalibrationConfig.accelOffsetG[1] = .02f;
+    bodyCalibrationConfig.accelOffsetG[2] = .03f;
+    bodyCalibrationConfig.accelScale[0] = 2.0f;
+    bodyCalibrationConfig.accelScale[1] = 3.0f;
+    bodyCalibrationConfig.accelScale[2] = 4.0f;
+    ImuFusion bodyCalibrationFusion(bodyCalibrationConfig);
+    auto bodyCalibratedAxes =
+        bodyCalibrationFusion.correctAxes(.11f, .22f, .33f, 0, 0, 0);
+    check(near(bodyCalibratedAxes.axG, -.46f, .0001f) &&
+              near(bodyCalibratedAxes.ayG, -.39f, .0001f) &&
+              near(bodyCalibratedAxes.azG, 1.2f, .0001f),
+          "accelerometer offsets and scales are applied in body axes after mapping");
 
     ImuFusionConfig axisConfig = identityCalibrationConfig();
     axisConfig.invertGx = true;
     ImuFusion axisConfiguredFusion(axisConfig);
     auto defaultAxes = axisConfiguredFusion.correctAxes(.5f, .25f, -.75f, .1f, .2f, .3f);
-    check(defaultAxes.axG == .5f && defaultAxes.ayG == -.25f && defaultAxes.azG == -.75f &&
-              defaultAxes.gxRadS == .1f && defaultAxes.gyRadS == .2f &&
+    check(defaultAxes.axG == -.25f && defaultAxes.ayG == -.5f && defaultAxes.azG == -.75f &&
+              defaultAxes.gxRadS == -.2f && defaultAxes.gyRadS == .1f &&
               defaultAxes.gzRadS == -.3f,
           "configured X gyro inversion applies after the sensor-to-fusion mapping");
 
@@ -166,8 +199,8 @@ int main() {
     inverted.invertGy = true;
     ImuFusion axisFusion(inverted);
     auto axes = axisFusion.correctAxes(.5f, .25f, -.75f, .1f, .2f, .3f);
-    check(axes.axG == -.5f && axes.ayG == -.25f && axes.azG == -.75f && axes.gxRadS == .1f &&
-              axes.gyRadS == -.2f && axes.gzRadS == -.3f,
+    check(axes.axG == .25f && axes.ayG == -.5f && axes.azG == -.75f && axes.gxRadS == -.2f &&
+              axes.gyRadS == -.1f && axes.gzRadS == -.3f,
           "axis inversion is applied consistently after mapping in one configuration block");
 
     std::puts("PASS: ImuFusion startup, quaternion, tilt, high-g and axis checks");

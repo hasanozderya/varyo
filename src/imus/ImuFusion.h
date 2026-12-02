@@ -36,8 +36,8 @@ struct ImuFusionConfig {
     bool invertGx = INVERT_GX != 0;
     bool invertGy = INVERT_GY != 0;
     bool invertGz = INVERT_GZ != 0;
-    float accelOffsetG[3] = {-0.03809f, -0.07383f, -0.01799f};
-    float accelScale[3]   = {1.01446f,  1.00038f,  1.00866f};
+    float accelOffsetG[3] = {-0.027248f, -0.057768f, -0.022909f};
+    float accelScale[3] = {1.003640f, 0.995824f, 1.003458f};
 };
 
 struct ImuFusionAxes {

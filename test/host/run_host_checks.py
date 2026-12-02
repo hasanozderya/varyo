@@ -11,6 +11,13 @@ source_root = root / "src"
 test_root = Path(__file__).resolve().parent
 subprocess.run([sys.executable, str(test_root / "imu_axis_log_schema_check.py")], check=True)
 subprocess.run([sys.executable, str(test_root / "calibrate_accel_checks.py")], check=True)
+subprocess.run([sys.executable, str(test_root / "core_separation_checks.py")], check=True)
+subprocess.run([sys.executable, str(test_root / "vario_telemetry_rate_check.py")], check=True)
+subprocess.run([sys.executable, str(test_root / "pressure_analysis_checks.py")], check=True)
+subprocess.run([sys.executable, str(test_root / "pressure_serial_checks.py")], check=True)
+subprocess.run([sys.executable, str(test_root / "pressure_analyzer_ui_check.py")],
+               check=True,
+               env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
 cjson_override = os.environ.get("CJSON_SOURCE_DIR")
 cjson_candidates = ([Path(cjson_override)] if cjson_override else
     list((Path.home() / ".platformio/packages").glob("framework-espidf*/components/json/cJSON")))

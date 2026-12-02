@@ -1,9 +1,9 @@
 #include "flight_session_controller.h"
 
+#include "audio_output.h"
 #include "config.h"
 
 void FlightSessionController::begin() {
-    buzzer_.begin();
     audioFlightMode_ = flight_.mode();
 }
 
@@ -34,12 +34,12 @@ FlightSessionSnapshot FlightSessionController::update(uint32_t nowMs, bool outpu
         if (currentMode == FlightMode::Flying) {
             flightVoiceTriggered = true;
             if (audioReady && !VarioDebug::MUTE_BUZZER_DURING_DIAG) {
-                buzzer_.playEvent(Buzzer::Event::FlightStarted);
+                AudioOutput::publishEvent(AudioOutput::AudioEvent::FlightStarted);
             }
         } else if (audioFlightMode_ == FlightMode::Flying && currentMode == FlightMode::Landed) {
             flightVoiceTriggered = true;
             if (audioReady && !VarioDebug::MUTE_BUZZER_DURING_DIAG) {
-                buzzer_.playEvent(Buzzer::Event::FlightEnded);
+                AudioOutput::publishEvent(AudioOutput::AudioEvent::FlightEnded);
             }
         }
         audioFlightMode_ = currentMode;
@@ -49,10 +49,10 @@ FlightSessionSnapshot FlightSessionController::update(uint32_t nowMs, bool outpu
     bool notificationPlayed = flightVoiceTriggered;
     if (!notificationPlayed && audioReady && !VarioDebug::MUTE_BUZZER_DURING_DIAG) {
         if (gpsEvent == GpsAudioState::Event::Acquired) {
-            buzzer_.playEvent(Buzzer::Event::GpsAcquired);
+            AudioOutput::publishEvent(AudioOutput::AudioEvent::GpsAcquired);
             notificationPlayed = true;
         } else if (gpsEvent == GpsAudioState::Event::Lost) {
-            buzzer_.playEvent(Buzzer::Event::GpsLost);
+            AudioOutput::publishEvent(AudioOutput::AudioEvent::GpsLost);
             notificationPlayed = true;
         }
     }
@@ -61,13 +61,7 @@ FlightSessionSnapshot FlightSessionController::update(uint32_t nowMs, bool outpu
             tunables.audio.altitudeAlertEnabled, currentMode == FlightMode::Flying, outputReady,
             altitudeM, tunables.audio.altitudeLimitM, tunables.audio.altitudeWarningMarginM) &&
         !VarioDebug::MUTE_BUZZER_DURING_DIAG) {
-        buzzer_.playEvent(Buzzer::Event::AltitudeLimitApproaching);
-    }
-
-    if (VarioDebug::MUTE_BUZZER_DURING_DIAG) {
-        buzzer_.update(0.0f, tunables.audio);
-    } else {
-        buzzer_.update(outputVario, tunables.audio, outputReady && audioReady);
+        AudioOutput::publishEvent(AudioOutput::AudioEvent::AltitudeLimitApproaching);
     }
 
     return {currentMode, flight_.session(), flight_.durationMs(nowMs)};

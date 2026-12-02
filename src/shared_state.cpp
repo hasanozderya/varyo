@@ -34,11 +34,16 @@ VarioState SharedState::readFresh(uint32_t nowMs) {
     VarioState s = read();
     if (!s.sampleSequence || (uint32_t)(nowMs - s.updatedMs) >= 500) {
         s.outputReady = s.baroOk = s.imuOk = s.imuFusionActive = s.groundStable = false;
+        s.audioReady = false;
     }
-    if ((uint32_t)(nowMs - s.baroSampleMs) >= 500)
+    if ((uint32_t)(nowMs - s.baroSampleMs) >= 500) {
         s.outputReady = s.baroOk = false;
-    if ((uint32_t)(nowMs - s.imuSampleMs) >= 200)
+        s.audioReady = false;
+    }
+    if ((uint32_t)(nowMs - s.imuSampleMs) >= 200) {
         s.imuOk = s.imuFusionActive = s.groundStable = false;
+        s.audioReady = false;
+    }
     return s;
 }
 

@@ -109,9 +109,9 @@ bool BMP3xxBarometer::serviceRecovery() {
         return false;
     }
 
-    if (!writeRegister(REG_OSR, 0x1A, true) ||
+    if (!writeRegister(REG_OSR, 0x04, true) ||
         !writeRegister(REG_ODR, 0x02, true) ||
-        !writeRegister(REG_CONFIG, 0x04, true)) {
+        !writeRegister(REG_CONFIG, 0x06, true)) {
         recoveryStep_ = 0;
         return false;
     }

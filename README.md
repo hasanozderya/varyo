@@ -107,4 +107,5 @@ Host testi ve derleme gerçek cihaz kabul testi yerine geçmez. Donanımda PIN i
 - [BLE paketleri ve komutları](src/docs/BLE_ANDROID.md)
 - [XCTrack kurulumu](src/docs/XCTRACK_SETUP.md)
 - [Ekran seçimi](src/docs/DISPLAY_SELECTION.md)
+- [Canlı basınç dalgalanma analizörü](tools/README_vario_pressure_analyzer.md)
 - [Değişiklikler](CHANGELOG.md)

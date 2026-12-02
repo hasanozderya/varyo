@@ -1,11 +1,17 @@
+from contextlib import redirect_stdout
+from io import StringIO
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
 from calibrate_accel import (
     calculate_calibration,
+    main as calibration_main,
     parse_axis_record,
+    print_calibration,
     summarize_face_samples,
 )
 
@@ -58,6 +64,42 @@ def main():
     check(all(abs(actual - expected) < 1e-6
               for actual, expected in zip(scales, expected_scales)),
           "calculate per-axis scales from opposite-face spans")
+
+    output = StringIO()
+    with redirect_stdout(output):
+        print_calibration(offsets, scales)
+    check("float accelOffsetG[3] = {0.048828f, -0.024414f, 0.073242f};" in output.getvalue(),
+          "printed offsets match the firmware body axes")
+    check("float accelScale[3] = {0.999024f, 1.024000f, 0.975238f};" in output.getvalue(),
+          "printed scales follow the mapped axes")
+
+    output = StringIO()
+    with redirect_stdout(output):
+        print_calibration(offsets, scales, (True, False, True))
+    check("float accelOffsetG[3] = {-0.048828f, -0.024414f, -0.073242f};" in output.getvalue(),
+          "printed offsets account for configured body-axis inversions")
+    check("float accelScale[3] = {0.999024f, 1.024000f, 0.975238f};" in output.getvalue(),
+          "axis inversion does not change scale")
+
+    class FakeSerial:
+        def __init__(self, port, baudrate, timeout):
+            pass
+
+        def open(self):
+            pass
+
+        def close(self):
+            pass
+
+    output = StringIO()
+    with patch.dict(sys.modules, {"serial": SimpleNamespace(Serial=FakeSerial)}), \
+            patch("calibrate_accel.capture_face",
+                  side_effect=lambda port, face, instruction: face_means[face]), \
+            redirect_stdout(output):
+        result = calibration_main(["--port", "COM5", "--invert-ax", "--invert-ay", "--invert-az"])
+    check(result == 0 and
+          "float accelOffsetG[3] = {-0.048828f, 0.024414f, -0.073242f};" in output.getvalue(),
+          "CLI inversion flags affect the calibration copied into firmware")
 
     try:
         calculate_calibration({"+X": face_means["+X"]})

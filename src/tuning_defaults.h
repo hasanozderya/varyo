@@ -10,7 +10,7 @@ constexpr float BARO_PRESSURE_LPF_TAU_S = 0.15f;    // BMP388 basınç gürült�
 
 constexpr float KF_ACCEL_VAR = 0.55f;               // 2.50f -> 0.55f: Anlık dikey ivme tepkisini geri kazandırır (eski 0.30'dan biraz daha sakin)
 constexpr float KF_ACCEL_BIAS_VAR = 1.5e-4f;        // 1e-3f -> 1.5e-4f: Gerçek tırmanış ivmesini bias sanıp yutmasını engeller
-constexpr float KF_BARO_VAR = 0.25f;                // BMP388 için dengeli
+constexpr float KF_BARO_VAR = 0.50f;                // BMP388 için dengeli
 constexpr float KF_ADAPT_FACTOR = 0.5f;
 constexpr float KF_BIAS_LIMIT_MPS2 = 0.25f;         // 0.35 -> 0.25: Kalibrasyon sonrası kalan maksimum bias zaten ±0.09 m/s²
 

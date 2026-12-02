@@ -39,15 +39,16 @@ int main() {
 
     fakeUs = 100000;
     check(!driver.serviceRecovery(), "BMX160 recovery continues after chip ID check");
-    check(Wire.getRegister(0x40) == 0x28, "accelerometer ODR is set to 100 Hz");
+    fakeUs += 5000;
+    check(!driver.serviceRecovery(), "accelerometer startup delay is respected");
+    fakeUs += 5000;
+    check(!driver.serviceRecovery(), "gyroscope startup begins");
+    fakeUs += 85000;
+    check(driver.serviceRecovery(), "BMX160 recovery completes");
+    check(Wire.getRegister(0x40) == 0x29, "accelerometer ODR is set to 200 Hz");
     check(Wire.getRegister(0x41) == 0x05, "accelerometer range is set to ±4g");
     check(Wire.getRegister(0x42) == 0x29, "gyroscope configuration is written");
     check(Wire.getRegister(0x43) == 0x02, "gyroscope range is written");
-
-    fakeUs += 5000;
-    check(!driver.serviceRecovery(), "gyroscope startup delay is respected");
-    fakeUs += 85000;
-    check(driver.serviceRecovery(), "BMX160 recovery completes");
 
     Wire.setRegister(0x1B, 0x00);
     ImuHardwareSample notReadySample{};

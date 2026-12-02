@@ -163,16 +163,21 @@ def capture_face(port, face, instruction):
     raise RuntimeError("{} yuzu icin olcum alinamadi.".format(face))
 
 
-def print_calibration(offsets, scales):
-    print("\nImuFusionConfig icine kopyalayin (sensor-axis birimleri):")
+def print_calibration(offsets, scales, inverted_axes=(False, False, False)):
+    body_offsets = (-offsets[1], -offsets[0], offsets[2])
+    body_offsets = tuple(-value if inverted else value
+                         for value, inverted in zip(body_offsets, inverted_axes))
+    body_scales = (scales[1], scales[0], scales[2])
+    print("\nImuFusionConfig icine kopyalayin (fusion eksenleri):")
+    print("INVERT_AX/AY/AZ: {}/{}/{}".format(*(int(value) for value in inverted_axes)))
     print(
         "float accelOffsetG[3] = {{{:.6f}f, {:.6f}f, {:.6f}f}};".format(
-            *offsets
+            *body_offsets
         )
     )
     print(
         "float accelScale[3] = {{{:.6f}f, {:.6f}f, {:.6f}f}};".format(
-            *scales
+            *body_scales
         )
     )
     print("Bunlar yalnizca ivmeolcer XYZ kalibrasyonudur; NVS'ye yazilmaz.")
@@ -181,6 +186,9 @@ def print_calibration(offsets, scales):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", required=True, help="Seri port, or. COM5")
+    parser.add_argument("--invert-ax", action="store_true", help="Firmware'de INVERT_AX=1 ise")
+    parser.add_argument("--invert-ay", action="store_true", help="Firmware'de INVERT_AY=1 ise")
+    parser.add_argument("--invert-az", action="store_true", help="Firmware'de INVERT_AZ=1 ise")
     args = parser.parse_args(argv)
 
     try:
@@ -209,6 +217,9 @@ def main(argv=None):
             )
         )
         print("Eksen referansi: +X sag, +Y arka, +Z yukari.")
+        print("Firmware INVERT_AX/AY/AZ degerleri: {}/{}/{} (eslestigini dogrulayin).".format(
+            int(args.invert_ax), int(args.invert_ay), int(args.invert_az)
+        ))
         print(
             "Cihazi duz ve sert bir zeminde, belirtilen alti yuz konumunda "
             "hareketsiz tutun."
@@ -217,7 +228,7 @@ def main(argv=None):
         for face, instruction in FACES:
             face_means[face] = capture_face(port, face, instruction)
         offsets, scales = calculate_calibration(face_means)
-        print_calibration(offsets, scales)
+        print_calibration(offsets, scales, (args.invert_ax, args.invert_ay, args.invert_az))
         return 0
     except KeyboardInterrupt:
         print("\nKalibrasyon kullanici tarafindan iptal edildi.", file=sys.stderr)

@@ -74,7 +74,7 @@ bool Bmi160Driver::serviceRecovery() {
             return false;
 
         // 3. Sensorler NORMAL moddayken aralik ve ODR register'larini yaz
-        if (!ImuI2C::write(0x40, 0x28) || !ImuI2C::write(0x41, 0x05) ||
+        if (!ImuI2C::write(0x40, 0x29) || !ImuI2C::write(0x41, 0x05) ||
             !ImuI2C::write(0x42, 0x29) || !ImuI2C::write(0x43, 0x02)) {
             recoveryStep_ = 0;
             return false;

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "altitude_alert.h"
-#include "buzzer.h"
 #include "flight_state.h"
 #include "gps_audio_state.h"
 #include "shared_state.h"
@@ -32,6 +31,5 @@ class FlightSessionController {
     FlightStateMachine flight_;
     AltitudeAlertState altitudeAlert_;
     GpsAudioState gpsAudio_;
-    Buzzer buzzer_;
     FlightMode audioFlightMode_ = FlightMode::Unknown;
 };

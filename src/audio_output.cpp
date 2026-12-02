@@ -2,9 +2,13 @@
 
 #include "audio_pcm.h"
 #include "config.h"
+#include "buzzer.h"
 #include "debug_log.h"
+#include "shared_state.h"
+#include "tunables.h"
 
 #include <driver/i2s_std.h>
+#include <freertos/queue.h>
 #include <freertos/task.h>
 
 #include <atomic>
@@ -16,6 +20,7 @@ AudioClipRequest clipRequest;
 std::atomic<bool> taskRunning{false}, channelReady{false};
 std::atomic<int> lastError{0};
 std::atomic<uint32_t> lastWriteMs{0}, failures{0};
+QueueHandle_t audioEvents = nullptr;
 struct AudioRequestSnapshot {
     AudioToneRequest tone;
     AudioClipRequest clip;
@@ -68,12 +73,72 @@ void task(void*) {
             previousError = ESP_OK;
             AudioPcm pcm;
             AudioClipPcm clip;
+            Buzzer buzzer;
+            buzzer.begin();
+            uint32_t lastBuzzerMs = 0;
             for (;;) {
                 const auto audio = snapshot();
                 const uint32_t nowMs = millis();
                 if (!clip.render(samples, FRAMES, audio.clip, audio.tone, nowMs)) {
                     pcm.render(samples, FRAMES, audio.tone.effectiveFrequency(nowMs),
                                audio.tone.volume);
+                }
+                AudioOutput::AudioEvent event;
+                int eventPriority = -1;
+                AudioOutput::AudioEvent selectedEvent = AudioOutput::AudioEvent::GpsLost;
+                while (audioEvents && xQueueReceive(audioEvents, &event, 0) == pdTRUE) {
+                    int priority = 0;
+                    switch (event) {
+                    case AudioOutput::AudioEvent::FlightStarted:
+                        priority = 100;
+                        break;
+                    case AudioOutput::AudioEvent::FlightEnded:
+                        priority = 100;
+                        break;
+                    case AudioOutput::AudioEvent::GpsAcquired:
+                        priority = 60;
+                        break;
+                    case AudioOutput::AudioEvent::GpsLost:
+                        priority = 60;
+                        break;
+                    case AudioOutput::AudioEvent::AltitudeLimitApproaching:
+                        priority = 80;
+                        break;
+                    }
+                    if (priority > eventPriority) {
+                        eventPriority = priority;
+                        selectedEvent = event;
+                    }
+                }
+                if (eventPriority >= 0) {
+                    switch (selectedEvent) {
+                    case AudioOutput::AudioEvent::FlightStarted:
+                        buzzer.playEvent(Buzzer::Event::FlightStarted);
+                        break;
+                    case AudioOutput::AudioEvent::FlightEnded:
+                        buzzer.playEvent(Buzzer::Event::FlightEnded);
+                        break;
+                    case AudioOutput::AudioEvent::GpsAcquired:
+                        buzzer.playEvent(Buzzer::Event::GpsAcquired);
+                        break;
+                    case AudioOutput::AudioEvent::GpsLost:
+                        buzzer.playEvent(Buzzer::Event::GpsLost);
+                        break;
+                    case AudioOutput::AudioEvent::AltitudeLimitApproaching:
+                        buzzer.playEvent(Buzzer::Event::AltitudeLimitApproaching);
+                        break;
+                    }
+                }
+                if ((uint32_t)(nowMs - lastBuzzerMs) >= 10) {
+                    lastBuzzerMs = nowMs;
+                    const VarioState state = SharedState::readFresh(nowMs);
+                    const Tunables tunables = TunablesStore::read();
+                    if (VarioDebug::MUTE_BUZZER_DURING_DIAG) {
+                        buzzer.update(0.0f, tunables.audio);
+                    } else {
+                        buzzer.update(state.climbRateMps, tunables.audio,
+                                      state.outputReady && state.audioReady);
+                    }
                 }
                 size_t written = 0;
                 error = i2s_channel_write(tx, samples, sizeof(samples), &written, 100);
@@ -108,12 +173,18 @@ AudioOutput::Status AudioOutput::status() {
 }
 
 bool AudioOutput::begin() {
+    if (audioEvents == nullptr)
+        audioEvents = xQueueCreate(4, sizeof(AudioEvent));
     const bool ok =
         xTaskCreatePinnedToCore(task, "AudioI2S", 4096, nullptr, 3, nullptr, 1) == pdPASS;
     taskRunning = ok;
     if (!ok)
         lastError = ESP_ERR_NO_MEM;
     return ok;
+}
+
+bool AudioOutput::publishEvent(AudioEvent event) {
+    return audioEvents != nullptr && xQueueSend(audioEvents, &event, 0) == pdTRUE;
 }
 
 void AudioOutput::setTone(uint32_t frequency, int volume) {

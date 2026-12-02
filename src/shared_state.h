@@ -25,6 +25,7 @@ struct VarioState {
     bool imuFusionActive = false;
     uint8_t imuCalibrationStatus = 0;
     bool outputReady = false;
+    bool audioReady = false;
     bool groundStable = false;
     uint32_t updatedMs = 0;
     uint32_t sampleSequence = 0;

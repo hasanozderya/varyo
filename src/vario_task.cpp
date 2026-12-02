@@ -146,6 +146,10 @@ void varioTaskFunc(void* /*pvParameters*/) {
 
         VarioState state;
         state.outputReady = estimate.outputReady;
+        state.audioReady =
+            VarioEstimator::canEnableVarioAudio(estimate.outputReady, estimate.imuHealthy,
+                                                estimate.imuStartupReady,
+                                                TunablesStore::imuFusionEnabled());
         state.groundStable = groundStable;
         state.flightMode = (uint8_t)flight.mode;
         state.flightSession = flight.session;

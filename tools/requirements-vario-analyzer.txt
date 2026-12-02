@@ -1,0 +1,5 @@
+NumPy
+SciPy
+PySerial
+PyQt6
+pyqtgraph
