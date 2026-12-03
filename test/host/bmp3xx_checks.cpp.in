@@ -31,29 +31,42 @@ int main() {
     Wire.setRegister(0x00, 0x50);
     setWord(0x31, 1);
     setWord(0x31 + 11, 12000);
-    Wire.setRegister(0x04, 0);
-    Wire.setRegister(0x05, 0);
-    Wire.setRegister(0x06, 0);
-    setWord(0x07, 256);
+    Wire.setRegister(0x04, 0x40);
+    Wire.setRegister(0x05, 0x0D);
+    Wire.setRegister(0x06, 0x03);
+    Wire.setRegister(0x07, 0x21);
+    Wire.setRegister(0x08, 0x43);
+    Wire.setRegister(0x09, 0x65);
 
     BMP3xxBarometer barometer;
     barometer.startRecovery();
     check(!barometer.serviceRecovery(), "soft reset starts recovery");
     fakeUs += 5000;
     check(barometer.serviceRecovery(), "BMP388 recovery completes");
-    check(Wire.registerValue(0x1C) == 0x1A,
-          "configure pressure 4x and temperature 8x oversampling");
-    check(Wire.registerValue(0x1D) == 0x02, "configure 50 Hz output rate");
-    check(Wire.registerValue(0x1F) == 0x04,
-          "configure IIR coefficient 3");
+    check(Wire.registerValue(0x1C) == 0x04,
+          "configure pressure 16x and temperature 1x oversampling");
+    check(Wire.registerValue(0x1D) == 0x03, "configure 25 Hz output rate");
+    check(Wire.registerValue(0x1F) == 0x06,
+          "configure IIR coefficient 7");
     check(Wire.registerValue(0x1B) == 0x13,
           "start a non-blocking forced measurement");
 
     barometer.update();
     check(!barometer.hasNewSample(), "wait until both channels are ready");
+    Wire.setRegister(0x03, 0x20);
+    barometer.update();
+    check(!barometer.hasNewSample(), "wait for temperature data-ready bit");
+    check(barometer.rawD1() == 0 && barometer.rawD2() == 0,
+          "do not update raw channels until both are ready");
+    check(Wire.readCount(0x04, 6) == 0,
+          "defer data burst until pressure and temperature are ready");
     Wire.setRegister(0x03, 0x60);
     barometer.update();
     check(barometer.hasNewSample(), "publish a ready pressure sample");
+    check(Wire.readCount(0x04, 6) == 1,
+          "read pressure and temperature in one six-byte burst");
+    check(barometer.rawD1() == 200000 && barometer.rawD2() == 0x654321,
+          "update both raw channels from the same ready burst");
     check(barometer.pressurePa() > 90000.0f &&
               barometer.pressurePa() < 110000.0f,
           "compensate the pressure sample");

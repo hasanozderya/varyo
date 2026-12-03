@@ -17,6 +17,13 @@ public:
         }
         return count;
     }
+    size_t readCount(uint8_t reg, uint8_t size) const {
+        size_t count = 0;
+        for (const auto& read : reads_) {
+            if (read.first == reg && read.second == size) ++count;
+        }
+        return count;
+    }
 
     int beginTransmission(uint8_t) {
         tx_.clear();
@@ -41,6 +48,7 @@ public:
         return 0;
     }
     size_t requestFrom(uint8_t, uint8_t size) {
+        reads_.emplace_back(cursor_, size);
         remaining_ = size;
         return size;
     }
@@ -55,6 +63,7 @@ private:
     std::array<uint8_t, 256> registers_{};
     std::vector<uint8_t> tx_;
     std::vector<std::pair<uint8_t, uint8_t>> writes_;
+    std::vector<std::pair<uint8_t, uint8_t>> reads_;
     uint8_t cursor_ = 0;
     uint8_t remaining_ = 0;
     bool failNext_ = false;

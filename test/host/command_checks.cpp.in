@@ -82,11 +82,11 @@ void runFixedTuningChecks() {
                   near(restored.audio.climbDeadbandMps, .16f, 1e-6f) &&
                   near(restored.audio.climbMaxMps, 5.0f, 1e-6f) &&
                   near(restored.audio.sinkAlarmMps, -2.2f, 1e-6f) &&
-                  restored.fusion.qnhHpa == 995.0f,
-              "saved custom tuning cannot override fixed defaults and QNH is preserved");
+                  restored.fusion.qnhHpa == 1013.25f,
+              "saved custom tuning cannot override fixed defaults or persisted QNH");
         Reply locked(R"({"id":31,"cmd":"setSettings","params":{"fusion":{"kfA":5,"qnh":990}}})");
         check(locked.error("fixed_settings") &&
-                  TunablesStore::read().fusion.qnhHpa == 995.0f,
+                  TunablesStore::read().fusion.qnhHpa == 1013.25f,
               "attempt to change fixed tuning is rejected atomically");
         const char* changedFields[] = {
             R"({"id":33,"cmd":"setSettings","params":{"fusion":{"alpha":0.9}}})",
@@ -131,25 +131,12 @@ void runFixedTuningChecks() {
         const uint8_t imuOff = 0;
         legacy.putBytes("f_imuOn", &imuOff, sizeof(imuOff));
         fakeNvs["unrelated"] = {1, 2, 3};
-        failStorage = true;
         TunablesStore::init();
-        check(near(TunablesStore::read().fusion.kfAccelVar, .3f, 1e-6f) &&
-                  TunablesStore::read().audio.volume == 73 &&
-                  TunablesStore::read().audio.strongSinkMps == 0 &&
-                  TunablesStore::strongSinkDisabledOnLoad() &&
-                  !TunablesStore::imuFusionEnabled() && !TunablesStore::storageReady() &&
+        check(TunablesStore::read().fusion.kfAccelVar == VarioTuning::KF_ACCEL_VAR &&
+                  TunablesStore::read().audio.volume == 100 &&
+                  TunablesStore::imuFusionEnabled() &&
                   fakeNvs["unrelated"] == std::vector<uint8_t>({1, 2, 3}),
-              "failed migration uses fixed values while preserving other NVS data and reports failure");
-        failStorage = false;
-        TunablesStore::init();
-        check(TunablesStore::storageReady() && TunablesStore::strongSinkDisabledOnLoad() &&
-                  TunablesStore::read().audio.volume == 73,
-              "migration can be retried after storage recovers");
-        TunablesStore::init();
-        check(TunablesStore::storageReady() && !TunablesStore::strongSinkDisabledOnLoad() &&
-                  TunablesStore::read().audio.volume == 73 &&
-                  TunablesStore::read().audio.strongSinkMps == 0,
-              "migrated settings survive the next restart");
+              "NVS tuning data is ignored and compile-time defaults are restored");
         fakeNvs = savedNvs;
     }
 }
@@ -250,16 +237,10 @@ void runCommandChecks() {
         check(Reply(R"({"id":28,"cmd":"setSettings","params":{"audio":{"volume":43}}})").ok() &&
                   TunablesStore::read().audio.volume == 43 && !TunablesStore::imuFusionEnabled(),
               "unrelated settings preserve disabled accelerometer fusion");
-        failStorage = true;
         check(Reply(R"({"id":29,"cmd":"setSettings","params":{"fusion":{"imuEnabled":true}}})")
-                      .error("settings_save_failed") &&
-                  !TunablesStore::imuFusionEnabled(),
-              "failed accelerometer flag write preserves the live fusion state");
-        failStorage = false;
-        check(Reply(R"({"id":30,"cmd":"setSettings","params":{"fusion":{"imuEnabled":true}}})")
                       .ok() &&
                   TunablesStore::imuFusionEnabled(),
-              "accelerometer fusion can be re-enabled");
+              "accelerometer fusion can be re-enabled in RAM");
         Reply invalid(
             R"({"id":4,"cmd":"setSettings","params":{"fusion":{"qnh":995},"audio":{"volume":101}}})");
         check(invalid.error("invalid_settings") && TunablesStore::read().fusion.qnhHpa == 1001 &&
@@ -293,36 +274,25 @@ void runCommandChecks() {
         std::string longCommand(BleProtocol::MAX_COMMAND, ' ');
         check(Reply(longCommand.c_str()).error("invalid_request"),
               "oversized command bounded before JSON parse");
-        failStorage = true;
         check(Reply(R"({"id":13,"cmd":"setSettings","params":{"audio":{"volume":60}}})")
-                  .error("settings_save_failed"),
-              "NVS failure is returned as command failure");
-        check(TunablesStore::read().audio.volume == 43 && !TunablesStore::storageReady(),
-              "failed write preserves live settings and marks storage unhealthy");
-        failStorage = false;
-        check(Reply(R"({"id":14,"cmd":"setSettings","params":{"audio":{"volume":60}}})").ok() &&
-                  TunablesStore::storageReady(),
-              "successful retry restores storage health");
-        failReadback = true;
+                  .ok(),
+              "RAM tuning write succeeds without storage");
+        check(TunablesStore::read().audio.volume == 60,
+              "RAM tuning write updates live settings");
         auto change = TunablesStore::read();
         change.audio.volume = 70;
-        check(!TunablesStore::write(change) && TunablesStore::read().audio.volume == 60 &&
-                  !TunablesStore::storageReady(),
-              "missing readback cannot publish settings or report storage healthy");
-        failReadback = false;
-        check(TunablesStore::write(change), "verified write recovers after readback failure");
-        fakeNvs["unrelated"] = {1, 2, 3};
-        fakeNvs["settings"][8] ^= 0x40;
+        check(TunablesStore::write(change),
+              "second valid RAM tuning write succeeds");
         TunablesStore::init();
-        check(fakeNvs["unrelated"] == std::vector<uint8_t>({1, 2, 3}),
-              "corrupt settings recovery preserves unrelated NVS keys");
+        check(TunablesStore::read().audio.volume == 100,
+              "reinitialization restores tuning defaults");
     }
     {
         check(Reply(R"({"id":15,"cmd":"calibrateAltitude","params":{"altitude":500}})").ok(),
               "valid altitude calibration succeeds");
         check(TunablesStore::read().fusion.qnhHpa >= 800 &&
                   TunablesStore::read().fusion.qnhHpa <= 1100,
-              "altitude calibration persists physically valid QNH");
+              "altitude calibration publishes a physically valid live QNH");
         state.pressurePa = NAN;
         SharedState::write(state);
         check(Reply(R"({"id":16,"cmd":"calibrateAltitude","params":{"altitude":500}})")

@@ -1,7 +1,9 @@
-# Android uygulaması için Vario BLE protokolü — firmware 2.2.0
+# Android uygulaması için Vario BLE protokolü — firmware 2.3.x
 
-Ana telemetri paketinin sürümü ve uzunluğu değişmedi: v1, 20 bayt. GPS ve cihaz
-durumu ayrı, isteğe bağlı karakteristiklerdir; eski firmware ile bağlantı korunur.
+Android uygulaması firmware 2.3.0 veya üzerini gerektirir; eski firmware
+sürümleri desteklenmez. Ana telemetri paketinin sürümü ve uzunluğu değişmedi:
+v1, 20 bayt. GPS, cihaz durumu ve Remote ID ayrı karakteristiklerdir ve Android
+bağlantısı için üçünün de bulunması gerekir.
 
 Firmware `Vario-BLE` adıyla BLE çevre birimi açar. Wi-Fi desteği firmware'den
 tamamen kaldırılmıştır. Telefonun Bluetooth ayarlarındaki seri bağlantı yerine uygulama
@@ -18,17 +20,21 @@ içinden BLE taraması ve GATT bağlantısı kullanılır. ESP32-S3 yalnız BLE 
 | Canlı telemetri | 0004 | Read + Notify |
 | Cihaz GPS | 0005 | Read + Notify, 2 Hz |
 | Cihaz durumu | 0006 | Read + Notify, 2 Hz |
+| Remote ID | 0007 | Read + Notify |
 
 *Tam UUID'ler: `6e400001-b5a3-f393-e0a9-e50e24dcca9e`; diğerleri için ilk
 bölümün son dört hanesini tabloda gösterilen değerle değiştir.
 
 1. Servis UUID'siyle tara, `connectGatt(..., false, ..., TRANSPORT_LE)` ile bağlan.
-2. Servis keşfini tamamla. Varsa durum karakteristiğini oku. Güvenli komut biti
-   etkinse Android bonding tamamlanmalı; ilk eşleşmede TFT'deki altı haneli PIN
-   Android eşleşme penceresine girilir. Kayıtlı eşleşme sonraki bağlantıda kullanılır.
+2. Servis keşfini tamamla; GPS, health ve Remote ID karakteristikleri zorunludur.
+   Health paketindeki firmware sürümünün en az 2.3.0 olduğunu doğrula.
+   Güvenli komut biti etkin olmalıdır; Android bonding tamamlanmalı ve ilk
+   eşleşmede TFT'deki altı haneli PIN Android eşleşme penceresine girilmelidir.
+   Kayıtlı eşleşme sonraki bağlantıda kullanılır.
    Ardından TX için yerel `setCharacteristicNotification(tx, true)`
    ve 0x2902 CCCD'ye `ENABLE_INDICATION_VALUE` (`02 00`) yazımını tamamla.
-3. Telemetri için aynı şekilde `ENABLE_NOTIFICATION_VALUE` (`01 00`) yaz.
+3. Telemetri, GPS, health ve Remote ID için aynı şekilde
+   `ENABLE_NOTIFICATION_VALUE` (`01 00`) yaz.
 4. Her GATT işleminin callback'ini bekle; descriptor/MTU/characteristic yazımlarını
    paralel gönderme. RX için `WRITE_TYPE_DEFAULT` kullan.
 5. `getSettings` ve `status` komutlarını sırayla gönder. Firmware tek uygulama
@@ -50,8 +56,9 @@ Android 12+ için manifest ve çalışma zamanında `BLUETOOTH_SCAN` ile
 isteyebilir. [Android izinleri](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions)
 ve [GATT API](https://developer.android.com/reference/android/bluetooth/BluetoothGatt).
 
-Firmware 2.0.0 ve sonrası komut yazımında BLE bonding, MITM koruması ve Secure Connections
-kullanır. Ana telemetri/GPS/durum okunabilir; bu kanalların gizliliği vaat edilmez.
+Firmware 2.3.0 ve sonrası komut yazımında BLE bonding, MITM koruması ve Secure
+Connections kullanır. Ana telemetri/GPS/durum/Remote ID okunabilir; bu kanalların
+gizliliği vaat edilmez.
 Android uygulaması `C:/Users/ozder/StudioProjects/vario_ble` projesindedir.
 Otomatik bağlantı yeni eşleşme penceresi açmaz; eşleşme kaydı yoksa açıklama
 gösterip durur. İlk geçişte uygulamadan bir kez elle güvenli bağlantı kurulur.
@@ -119,7 +126,7 @@ Aşağıdaki her satırın sonuna LF ekle. Sayılarda ondalık ayırıcı noktad
 {"id":11,"cmd":"stopFlight"}
 ```
 
-- `setSettings`: firmware 2.2.0 ile `fusion`, `audio` veya iki bölüm birlikte gönderilebilir.
+- `setSettings`: firmware 2.3.x ile `fusion`, `audio` veya iki bölüm birlikte gönderilebilir.
   `status.capabilities.partialSettings` destek bilgisidir. Gönderilen bölüm boş olamaz. Eksik
   alanlar mevcut değeri korur; iki bölüm birlikte doğrulanıp atomik olarak uygulanır. Bilinmeyen
   alanlar, yinelenen anahtarlar ve string olarak gönderilen sayılar reddedilir.
@@ -129,12 +136,8 @@ Aşağıdaki her satırın sonuna LF ekle. Sayılarda ondalık ayırıcı noktad
   `settings_save_failed` döndürür; çalışan RAM ayarları değiştirilmez.
 - `alpha`, `kfA`, `kfAB`, `kfBaro`, `kAdapt`, `deadband`, `climbMax` ve
   `sinkAlarm` değerleri `tuning_defaults.h` içinde sabittir. `getSettings` bu
-  değerleri döndürür; aynı değerlerin tekrar gönderilmesi kabul edilir, farklı
-  değerler `fixed_settings` hatası verir. `qnh` [800,1100] hPa değiştirilebilir.
-- Açılışta eski kayıtlı sabitler güncel derleme değerleriyle değiştirilir;
-  QNH ve diğer ayarlar korunur. Eski `strongSink` yeni `sinkAlarm` ile
-  uyumsuzsa güçlü çöküş alarmı kapatılır ve tanı kaydına bildirilir. Kayıt
-  başarısızsa `settingsStorageOk` false olur ve sonraki açılışta tekrar denenir.
+  değerleri döndürür. Android uygulaması bu sabit alanları okumaz veya
+  `setSettings` ile göndermez. `qnh` [800,1100] hPa değiştirilebilir.
 - Frekanslar tam sayı [150,5000] Hz; `toneMax` >= `toneMin`.
   `sinkAlarm` normal çöküş sesinin gerçek başlangıç eşiğidir. `strongSink` ayrı
   güçlü çöküş bildirimi: 0 kapalı, aksi halde [-25,sinkAlarm) m/s.
@@ -144,8 +147,7 @@ Aşağıdaki her satırın sonuna LF ekle. Sayılarda ondalık ayırıcı noktad
   `altitudeMargin`: [20,1000] m. Uyarı, yalnız uçuş durumunda
   `altitudeLimit-altitudeMargin` seviyesine çıkıldığında bir kez çalar ve eşikten
   50 m aşağı inilmeden yeniden kurulmaz.
-  Eski firmware bu yeni alanları kabul etmez; `getSettings.audio.strongSink`
-  varlığıyla destek denetlenmelidir. Ses yüzdesi PCM genlik seviyesidir; I2S çıkışı kullanılır.
+  Ses yüzdesi PCM genlik seviyesidir; I2S çıkışı kullanılır.
 - `calibrateAltitude`: metre cinsinden [-500,9000], güncel barometre ölçümü
   gerekir. QNH'yi hesaplar; ölçüm görevi filtreleri yeni referansa dönüştürür,
   dikey hızı sıfırlamaz. İlk yeni referanslı telemetride bit6 değişir; uygulama
@@ -219,7 +221,7 @@ bu küçük paket UTC taşımaz. Android rota zamanı telefon saati eksi paket y
 | Ofset | Tür | İçerik |
 |---|---|---|
 | 0 | uint8 | Sürüm 1 |
-| 1 | uint8 | Bit0 güvenli komut zorunlu, bit1 yer kalibrasyonuna hazır, bit2 ölçüm hazır, bit3 ses çıkışı hazır, bit4 ayar saklama doğrulandı |
+| 1 | uint8 | Bit0 güvenli komut zorunlu, bit1 yer kalibrasyonuna hazır, bit2 ölçüm hazır, bit3 ses çıkışı hazır, bit4 ayrılmış |
 | 2 | uint8 | 0 füzyon, 1 eski ölçüm, 2 baro arızası, 3 hazırlanıyor, 4 IMU arızası, 5 kalibrasyonsuz, 6 barometrik yedek |
 | 3 | uint8 | Uçuş: 0 belirsiz, 1 yerde, 2 uçuşta, 3 tamamlandı |
 | 4 | uint32 | Ölçüm uptime ms |
@@ -228,12 +230,12 @@ bu küçük paket UTC taşımaz. Android rota zamanı telefon saati eksi paket y
 | 12 | uint32 | İrtifa referans revizyonu |
 | 16 | uint16 | Ayrılmış, 0; pil yüzdesi değildir |
 | 18 | uint8 | Firmware ana sürümü: 2 |
-| 19 | uint8 | Firmware alt sürümü: 2 |
+| 19 | uint8 | Firmware alt sürümü: 3 |
 
-Bit3/bit4 yalnız firmware 2.2.0 ve sonrasında yorumlanır. Eski sürümlerde sıfır
-olmaları arıza anlamına gelmez. `status` ayrıca `audioTaskRunning`, `audioReady`,
-`audioLastError`, `audioFailures`, `settingsStorageOk` ve `capabilities` içerir.
-Ses çıkışı hazır bilgisi, I2S yazma döngüsünün de güncel olmasını gerektirir.
+Android health paketinde firmware sürümü 2.3.0 veya üzeri olmalıdır. Bit 4
+ayrılmıştır; ayar saklama durumu olarak yorumlanmamalıdır. `status` ses tanı
+alanlarını ve yetenekleri içerebilir. Ses çıkışı hazır bilgisi, I2S yazma
+döngüsünün de güncel olmasını gerektirir.
 
 Durum bildirimleri 2 saniyedir alınmıyorsa yer kalibrasyonu iznini geçersiz say.
 Bit6 ana telemetriyle zaman eşleşmesi içindir; tam revizyon burada teşhis edilir.

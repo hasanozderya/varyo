@@ -65,6 +65,13 @@ PlatformIO ortamı esp32-s3-devkitc-1; Arduino ESP32 3.3.11 / ESP-IDF 5.5.5 kull
     python test/host/run_host_checks.py
     pio run -e esp32-s3-devkitc-1
 
+Bluetooth reklamlarını ve BLE görevini tamamen kapatan A/B ölçüm sürümü:
+
+    pio run -e esp32-s3-devkitc-1-no-ble
+    pio run -e esp32-s3-devkitc-1-no-ble --target upload
+
+`esp32-s3-devkitc-1` BLE açık standart sürümdür.
+
 Firmware C++ kaynakları `.clang-format` ile tek tip tutulur. Proje kodunu
 biçimlendirmek veya biçim kontrolü yapmak için Visual Studio LLVM ya da
 bağımsız `clang-format` kullanılabilir:

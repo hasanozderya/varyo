@@ -239,7 +239,6 @@ String executeBleCommand(const char* jsonLine) {
         cJSON_AddNumberToObject(result.get(), "flightMode", s.flightMode);
         cJSON_AddNumberToObject(result.get(), "flightSession", s.flightSession);
         cJSON_AddNumberToObject(result.get(), "flightDurationMs", s.flightDurationMs);
-        cJSON_AddBoolToObject(result.get(), "settingsStorageOk", TunablesStore::storageReady());
         cJSON_AddNumberToObject(result.get(), "referenceRevision", s.referenceRevision);
         cJSON_AddNumberToObject(result.get(), "baroAgeMs", (uint32_t)(millis() - s.baroSampleMs));
         cJSON_AddNumberToObject(result.get(), "imuAgeMs", (uint32_t)(millis() - s.imuSampleMs));
@@ -399,7 +398,7 @@ String executeBleCommand(const char* jsonLine) {
         if (!TunablesStore::validFusion(t.fusion) || !TunablesStore::validAudio(t.audio))
             return fail("invalid_settings");
         if (!TunablesStore::write(t, imuEnabled))
-            return fail("settings_save_failed");
+            return fail("invalid_settings");
         settings(result.get());
     } else if (!strcmp(cmd, "calibrateAltitude")) {
         double altitude;
@@ -416,7 +415,7 @@ String executeBleCommand(const char* jsonLine) {
         if (!TunablesStore::validFusion(t.fusion))
             return fail("invalid_qnh");
         if (!TunablesStore::write(t))
-            return fail("settings_save_failed");
+            return fail("invalid_settings");
         cJSON_AddNumberToObject(result.get(), "qnh", qnh);
         cJSON_AddNumberToObject(result.get(), "altitude", altitude);
     } else if (!strcmp(cmd, "calibrateImu")) {

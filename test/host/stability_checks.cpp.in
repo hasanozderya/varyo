@@ -105,235 +105,30 @@ void runStabilityChecks() {
               near(VarioTuning::KF_ADAPT_FACTOR, .5f, .0001f),
           "sensitive profile uses stable-sensor fusion defaults");
     {
-        struct Saved {
-            Tunables value;
-            uint32_t checksum;
-        };
-        static_assert(sizeof(Saved) == 84, "test must match current settings layout");
         const auto original = fakeNvs;
-        Saved saved{};
-        saved.value = TunablesStore::read();
-        saved.value.fusion = {.98f, 7.01f, 1e-6f, .2804f, 997, 1.0f};
-        saved.value.audio.volume = 67;
-        saved.value.audio.toneMinHz = 600;
-        saved.value.audio.toneMaxHz = 1800;
-        saved.value.audio.sinkToneHz = 300;
-        uint32_t hash = 2166136261u;
-        const auto* bytes = reinterpret_cast<const uint8_t*>(&saved);
-        for (size_t i = 0; i < offsetof(Saved, checksum); ++i)
-            hash = (hash ^ bytes[i]) * 16777619u;
-        saved.checksum = hash;
-        fakeNvs["settings"] = std::vector<uint8_t>(bytes, bytes + sizeof(saved));
+        fakeNvs["settings"] = {1, 2, 3};
+        fakeNvs["f_imuOn"] = {0};
         TunablesStore::init();
-        const auto migrated = TunablesStore::read();
-        check(near(migrated.fusion.compFilterAlpha, .97f, .0001f) &&
-                  near(migrated.fusion.kfAccelVar, 5.0f, .0001f) &&
-                  near(migrated.fusion.kfAccelBiasVar, 1e-2f, 1e-5f) &&
-                  near(migrated.fusion.kfBaroVar, .12f, .0001f) &&
-                  near(migrated.fusion.kAdaptFactor, .5f, .0001f) &&
-                  migrated.fusion.qnhHpa == 997 && migrated.audio.volume == 67 &&
-                  migrated.audio.toneMinHz == 600 && migrated.audio.toneMaxHz == 1800 &&
-                  migrated.audio.sinkToneHz == 300,
-              "exact old factory fusion profile migrates without touching QNH or audio");
-        saved.value.audio = {.1f, 5.0f, -2.0f, 600,   1800,  300,  -5.0f, .05f,
-                             100, 120,  700,   false, false, 2500, 100};
-        hash = 2166136261u;
-        for (size_t i = 0; i < offsetof(Saved, checksum); ++i)
-            hash = (hash ^ bytes[i]) * 16777619u;
-        saved.checksum = hash;
-        fakeNvs["settings"] = std::vector<uint8_t>(bytes, bytes + sizeof(saved));
-        TunablesStore::init();
-        const auto customTones = TunablesStore::read();
-        check(customTones.audio.toneMinHz == 600 && customTones.audio.toneMaxHz == 1800 &&
-                  customTones.audio.sinkToneHz == 300,
-              "modern current settings preserve deliberately selected legacy tone values");
-        saved.value.fusion = {.97f, 3.5f, 1e-6f, .12f, 998, .5f};
-        hash = 2166136261u;
-        for (size_t i = 0; i < offsetof(Saved, checksum); ++i)
-            hash = (hash ^ bytes[i]) * 16777619u;
-        saved.checksum = hash;
-        fakeNvs["settings"] = std::vector<uint8_t>(bytes, bytes + sizeof(saved));
-        TunablesStore::init();
-        check(near(TunablesStore::read().fusion.kfAccelBiasVar, 1e-2f, 1e-5f) &&
-                  TunablesStore::read().fusion.qnhHpa == 998,
-              "previous sensitive factory profile upgrades bias adaptation only");
-        saved.value.fusion = {.97f, 3.5f, 1e-2f, .12f, 998, .5f};
-        hash = 2166136261u;
-        for (size_t i = 0; i < offsetof(Saved, checksum); ++i)
-            hash = (hash ^ bytes[i]) * 16777619u;
-        saved.checksum = hash;
-        fakeNvs["settings"] = std::vector<uint8_t>(bytes, bytes + sizeof(saved));
-        TunablesStore::init();
-        check(near(TunablesStore::read().fusion.kfAccelVar, 5.0f, .0001f) &&
-                  near(TunablesStore::read().fusion.kfAccelBiasVar, 1e-2f, 1e-5f) &&
-                  TunablesStore::read().fusion.qnhHpa == 998,
-              "current factory profile upgrades acceleration covariance without changing QNH");
-        saved.value.fusion.kfAccelVar = 6;
-        hash = 2166136261u;
-        for (size_t i = 0; i < offsetof(Saved, checksum); ++i)
-            hash = (hash ^ bytes[i]) * 16777619u;
-        saved.checksum = hash;
-        fakeNvs["settings"] = std::vector<uint8_t>(bytes, bytes + sizeof(saved));
-        TunablesStore::init();
-        check(TunablesStore::read().fusion.kfAccelVar == 6,
-              "custom fusion settings are preserved during profile migration");
+        check(TunablesStore::read().fusion.qnhHpa == 1013.25f &&
+                  TunablesStore::read().audio.volume == 100 &&
+                  TunablesStore::imuFusionEnabled(),
+              "persisted tuning records are ignored");
+        check(fakeNvs["settings"] == std::vector<uint8_t>({1, 2, 3}) &&
+                  fakeNvs["f_imuOn"] == std::vector<uint8_t>({0}),
+              "init does not read or rewrite tuning NVS keys");
         fakeNvs = original;
         TunablesStore::init();
     }
     {
-        struct HistoricalAudioParams {
-            float climbDeadbandMps, climbMaxMps, sinkAlarmMps;
-            int toneMinHz, toneMaxHz, sinkToneHz;
-            float strongSinkMps, hysteresisMps;
-            int volume, periodMinMs, periodMaxMs;
-            bool weakLift;
-        };
-        struct HistoricalTunables {
-            FusionParams fusion;
-            HistoricalAudioParams audio;
-        };
-        struct SavedV3 {
-            uint32_t version;
-            HistoricalTunables value;
-            uint32_t checksum;
-        };
-        struct FusionV2 {
-            float alpha, accelVar, biasVar, baroVar, qnh;
-        };
-        struct ValueV2 {
-            FusionV2 fusion;
-            HistoricalAudioParams audio;
-        };
-        struct SavedV2 {
-            uint32_t version;
-            ValueV2 value;
-            uint32_t checksum;
-        };
-        static_assert(sizeof(SavedV3) == 80, "test must match settings_v3 layout");
-        static_assert(sizeof(SavedV2) == 76, "test must match settings_v2 layout");
         const auto original = fakeNvs;
-        auto storeRecord = [](const char* key, auto& record) {
-            using Record = std::remove_reference_t<decltype(record)>;
-            uint32_t hash = 2166136261u;
-            const auto* bytes = reinterpret_cast<const uint8_t*>(&record);
-            for (size_t i = 0; i < offsetof(Record, checksum); ++i)
-                hash = (hash ^ bytes[i]) * 16777619u;
-            record.checksum = hash;
-            fakeNvs[key] = std::vector<uint8_t>(bytes, bytes + sizeof(record));
-        };
-        auto expectHistoricalMigration = [](float qnh, int volume) {
-            const auto loaded = TunablesStore::read();
-            check(near(loaded.fusion.kfAccelVar, 5.0f, .0001f) &&
-                      near(loaded.fusion.kfBaroVar, .12f, .0001f) &&
-                      near(loaded.fusion.kAdaptFactor, .5f, .0001f) &&
-                      loaded.fusion.qnhHpa == qnh && loaded.audio.volume == volume,
-                  "historical settings migrate without losing QNH or audio");
-            check(fakeNvs["settings"].size() == 84,
-                  "historical settings are canonicalized into the current record");
-        };
-        auto storeFloat = [](const char* key, float value) {
-            const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
-            fakeNvs[key] = std::vector<uint8_t>(bytes, bytes + sizeof(value));
-        };
-        auto storeInt = [](const char* key, int value) {
-            const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
-            fakeNvs[key] = std::vector<uint8_t>(bytes, bytes + sizeof(value));
-        };
-
-        SavedV3 v3{};
-        v3.version = 3;
-        const auto current = TunablesStore::read();
-        v3.value.fusion = current.fusion;
-        v3.value.audio = {
-            current.audio.climbDeadbandMps, current.audio.climbMaxMps,   current.audio.sinkAlarmMps,
-            current.audio.toneMinHz,        current.audio.toneMaxHz,     current.audio.sinkToneHz,
-            current.audio.strongSinkMps,    current.audio.hysteresisMps, current.audio.volume,
-            current.audio.periodMinMs,      current.audio.periodMaxMs,   current.audio.weakLift};
-        v3.value.fusion = {.98f, 7.01f, 1e-6f, .2804f, 996, 1.0f};
-        v3.value.audio.volume = 61;
         fakeNvs.clear();
-        storeRecord("settings_v3", v3);
+        fakeNvs["settings_v3"] = {1, 2, 3};
+        fakeNvs["settings_v2"] = {4, 5, 6};
+        fakeNvs["f_qnh"] = {7, 8, 9};
         TunablesStore::init();
-        expectHistoricalMigration(996, 61);
-
-        SavedV3 fullV2 = v3;
-        fullV2.version = 2;
-        fullV2.value.fusion.qnhHpa = 995;
-        fullV2.value.audio.volume = 62;
-        fakeNvs.clear();
-        storeRecord("settings_v2", fullV2);
-        TunablesStore::init();
-        expectHistoricalMigration(995, 62);
-
-        SavedV2 oldV2{};
-        oldV2.version = 2;
-        oldV2.value.fusion = {.98f, 7.01f, 1e-6f, .2804f, 994};
-        oldV2.value.audio = v3.value.audio;
-        oldV2.value.audio.volume = 63;
-        fakeNvs.clear();
-        storeRecord("settings_v2", oldV2);
-        TunablesStore::init();
-        expectHistoricalMigration(994, 63);
-
-        SavedV3 invalid = v3;
-        invalid.value.fusion.kfAccelVar = 0;
-        invalid.value.fusion.qnhHpa = 990;
-        invalid.value.audio.volume = 64;
-        fakeNvs.clear();
-        storeRecord("settings_v3", invalid);
-        TunablesStore::init();
-        check(near(TunablesStore::read().fusion.kfAccelVar, VarioTuning::KF_ACCEL_VAR, .0001f) &&
-                  TunablesStore::read().fusion.qnhHpa == 1013.25f &&
+        check(TunablesStore::read().fusion.qnhHpa == 1013.25f &&
                   TunablesStore::read().audio.volume == 100,
-              "invalid historical records cannot partially replace valid defaults");
-
-        fakeNvs.clear();
-        SavedV3 malformed = v3;
-        storeRecord("settings_v3", malformed);
-        storeRecord("settings_v2", fullV2);
-        fakeNvs["settings_v3"].back() ^= 1;
-        TunablesStore::init();
-        check(TunablesStore::read().fusion.qnhHpa == 1013.25f,
-              "malformed newer historical record does not resurrect settings_v2");
-
-        fakeNvs.clear();
-        SavedV3 malformedV2 = fullV2;
-        storeRecord("settings_v2", malformedV2);
-        fakeNvs["settings_v2"].back() ^= 1;
-        storeFloat("f_qnh", 991);
-        TunablesStore::init();
-        check(TunablesStore::read().fusion.qnhHpa == 1013.25f,
-              "malformed settings_v2 does not resurrect individual keys");
-
-        fakeNvs.clear();
-        storeFloat("f_alpha", .98f);
-        storeFloat("f_kfA", 7.01f);
-        storeFloat("f_kfAB", 1e-6f);
-        storeFloat("f_kfBaro", .2804f);
-        storeFloat("f_qnh", 993);
-        storeFloat("a_dead", .1f);
-        storeFloat("a_cmax", 5);
-        storeFloat("a_sink", -2);
-        storeInt("a_tmin", 700);
-        storeInt("a_tmax", 2200);
-        storeInt("a_stone", 450);
-        TunablesStore::init();
-        expectHistoricalMigration(993, 100);
-
-        fakeNvs.clear();
-        storeFloat("f_qnh", 992);
-        TunablesStore::init();
-        expectHistoricalMigration(992, 100);
-
-        fakeNvs.clear();
-        storeFloat("f_qnh", 991);
-        storeFloat("a_sink", -6);
-        TunablesStore::init();
-        expectHistoricalMigration(991, 100);
-        check(TunablesStore::read().audio.sinkAlarmMps == -6 &&
-                  TunablesStore::read().audio.strongSinkMps == 0,
-              "legacy sink override disables unavailable strong-sink audio safely");
-
+              "all historical tuning keys are ignored");
         fakeNvs = original;
         TunablesStore::init();
     }
@@ -409,41 +204,14 @@ void runStabilityChecks() {
         check(near(a, .980665f, .01f), "vertical acceleration remains active while tilted");
     }
     {
-        struct LegacyAudioParams {
-            float climbDeadbandMps, climbMaxMps, sinkAlarmMps;
-            int toneMinHz, toneMaxHz, sinkToneHz;
-            float strongSinkMps, hysteresisMps;
-            int volume, periodMinMs, periodMaxMs;
-            bool weakLift;
-        };
-        struct LegacyTunables {
-            FusionParams fusion;
-            LegacyAudioParams audio;
-        };
-        struct LegacySaved {
-            LegacyTunables value;
-            uint32_t checksum;
-        };
-        static_assert(sizeof(LegacySaved) == 76, "test must match previous settings layout");
         const auto original = fakeNvs;
-        LegacySaved legacy{};
-        legacy.value.fusion = TunablesStore::read().fusion;
-        legacy.value.audio = {.2f, 6.0f, -2.0f, 800, 1800, 400, -6.0f, .1f, 77, 100, 700, true};
-        uint32_t hash = 2166136261u;
-        const auto* bytes = reinterpret_cast<const uint8_t*>(&legacy);
-        for (size_t i = 0; i < offsetof(LegacySaved, checksum); ++i)
-            hash = (hash ^ bytes[i]) * 16777619u;
-        legacy.checksum = hash;
-        fakeNvs["settings"] = std::vector<uint8_t>(bytes, bytes + sizeof(legacy));
+        fakeNvs["settings"] = {1, 2, 3};
         TunablesStore::init();
-        const auto migrated = TunablesStore::read();
-        check(migrated.audio.volume == 77 && migrated.audio.weakLift &&
-                  migrated.audio.climbMaxMps == 6 && !migrated.audio.altitudeAlertEnabled &&
-                  migrated.audio.altitudeLimitM == 2500 &&
-                  migrated.audio.altitudeWarningMarginM == 100,
-              "previous single settings record migrates without losing user values");
-        check(fakeNvs["settings"].size() == 84,
-              "legacy settings record is rewritten in current layout");
+        check(TunablesStore::read().audio.volume == 100 &&
+                  !TunablesStore::read().audio.weakLift &&
+                  TunablesStore::read().audio.altitudeLimitM == 2500 &&
+                  TunablesStore::read().audio.altitudeWarningMarginM == 100,
+              "legacy settings record is ignored");
         fakeNvs = original;
         TunablesStore::init();
     }
@@ -460,17 +228,15 @@ void runStabilityChecks() {
         settings.audio.altitudeWarningMarginM = 150;
         fakeNvs.clear();
         check(TunablesStore::write(settings),
-              "single settings record accepts fusion and audio together");
-        check(fakeNvs.size() == 2 && fakeNvs["settings"].size() == 84 &&
-                  fakeNvs["f_imuOn"].size() == 1,
-              "one unversioned settings record and one independent IMU flag are stored");
+              "live settings accept fusion and audio together");
+        check(fakeNvs.empty(),
+              "tuning writes do not create NVS records");
         TunablesStore::init();
         auto loaded = TunablesStore::read();
-        check(loaded.fusion.qnhHpa == 997 && loaded.fusion.kfAccelVar == 6 &&
-                  loaded.fusion.kfBaroVar == .8f && loaded.audio.volume == 67 &&
-                  loaded.audio.sinkToneHz == 555 && loaded.audio.altitudeAlertEnabled &&
-                  loaded.audio.altitudeLimitM == 2750 && loaded.audio.altitudeWarningMarginM == 150,
-              "single settings record survives reload without section loss");
+        check(loaded.fusion.qnhHpa == 1013.25f &&
+                  loaded.fusion.kfAccelVar == VarioTuning::KF_ACCEL_VAR &&
+                  loaded.audio.volume == 100,
+              "reinit restores tuning defaults instead of reload");
         for (float invalid : {NAN, INFINITY, -501.0f, 9001.0f}) {
             auto invalidSettings = loaded;
             invalidSettings.audio.altitudeLimitM = invalid;
@@ -490,13 +256,11 @@ void runStabilityChecks() {
                   "adaptive factor validation actually runs");
         }
         fakeNvs["obsolete"] = {1, 2, 3};
-        fakeNvs["settings"][8] ^= 0x40;
         TunablesStore::init();
         check(TunablesStore::read().fusion.qnhHpa == 1013.25f,
-              "corrupt single settings record falls back to defaults");
-        check(fakeNvs["settings"].size() == 84 &&
-                  fakeNvs["obsolete"] == std::vector<uint8_t>({1, 2, 3}),
-              "corrupt settings replaced atomically without erasing other keys");
+              "unrelated NVS data does not affect tuning defaults");
+        check(fakeNvs["obsolete"] == std::vector<uint8_t>({1, 2, 3}),
+              "tunables leave unrelated NVS data unchanged");
         fakeNvs = original;
         TunablesStore::init();
     }

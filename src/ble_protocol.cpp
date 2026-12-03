@@ -92,7 +92,7 @@ void BleProtocol::encodeHealth(const VarioState& s, uint32_t nowMs, uint8_t out[
     memset(out, 0, 20);
     out[0] = 1;
     out[1] = 1 | (s.groundStable ? 2 : 0) | (s.outputReady ? 4 : 0) |
-             (AudioOutput::status().ready ? 8 : 0) | (TunablesStore::storageReady() ? 16 : 0);
+             (AudioOutput::status().ready ? 8 : 0);
     out[2] = !s.sampleSequence || (uint32_t)(nowMs - s.updatedMs) >= 500 ? 1
              : !s.baroOk                                                 ? 2
              : !s.outputReady                                            ? 3

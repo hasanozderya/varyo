@@ -86,10 +86,20 @@ void setup() {
     }
 
     if (bmpStarted) {
-        bmp.setTemperatureOversampling(BMP3_OVERSAMPLING_8X);
-        bmp.setPressureOversampling(BMP3_OVERSAMPLING_4X);
-        bmp.setIIRFilterCoeff(BMP3_IIR_FILTER_COEFF_3);
-        bmp.setOutputDataRate(BMP3_ODR_50_HZ);
+        // Adafruit BMP3XX wrappers do not expose BMP388 temperature OSR 1x.
+        // Program the BMP388 registers directly so the diagnostic matches production.
+        Wire.beginTransmission(BMP_ADDRESS);
+        Wire.write(0x1C);
+        Wire.write(0x04); // pressure 16x, temperature 1x
+        Wire.endTransmission();
+        Wire.beginTransmission(BMP_ADDRESS);
+        Wire.write(0x1D);
+        Wire.write(0x03); // 25 Hz
+        Wire.endTransmission();
+        Wire.beginTransmission(BMP_ADDRESS);
+        Wire.write(0x1F);
+        Wire.write(0x06); // IIR coefficient 7
+        Wire.endTransmission();
     }
 
     Serial.printf("Wire=%u addrAck=%u chipIdRead=%u chipId=0x%02X begin=%u\n",

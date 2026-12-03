@@ -2,11 +2,8 @@
 
 #include "config.h"
 
-#include <freertos/semphr.h>
 #include <math.h>
-#include <Preferences.h>
 #include <stddef.h>
-#include <string.h>
 
 #include <atomic>
 
@@ -47,48 +44,8 @@ bool TunablesStore::fixedTuning(const Tunables& t) {
 
 namespace {
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
-SemaphoreHandle_t writer = nullptr;
-Preferences prefs;
-bool available = false;
-bool strongSinkAdjusted = false;
-std::atomic<bool> lastPersistOk{false};
 std::atomic<bool> imuFusionEnabled_{true};
 Tunables current;
-
-struct Saved {
-    Tunables value;
-    uint32_t checksum;
-};
-static_assert(sizeof(Saved) == 84, "settings on-device layout changed");
-
-template <typename Record> uint32_t checksum(const Record& saved) {
-    uint32_t h = 2166136261u;
-    const auto* p = reinterpret_cast<const uint8_t*>(&saved);
-    for (size_t i = 0; i < offsetof(Record, checksum); ++i)
-        h = (h ^ p[i]) * 16777619u;
-    return h;
-}
-
-bool persist(const Tunables& value, bool imuEnabled) {
-    Saved saved{};
-    saved.value = value;
-    saved.checksum = checksum(saved);
-    Saved readback{};
-    const uint8_t imuFlag = imuEnabled ? 1 : 0;
-    uint8_t imuFlagReadback = 0xff;
-    const bool ok = available &&
-                    prefs.putBytes("settings", &saved, sizeof(saved)) == sizeof(saved) &&
-                    prefs.getBytesLength("settings") == sizeof(saved) &&
-                    prefs.getBytes("settings", &readback, sizeof(readback)) == sizeof(readback) &&
-                    memcmp(&saved, &readback, sizeof(saved)) == 0 &&
-                    prefs.putBytes("f_imuOn", &imuFlag, sizeof(imuFlag)) == sizeof(imuFlag) &&
-                    prefs.getBytesLength("f_imuOn") == sizeof(imuFlag) &&
-                    prefs.getBytes("f_imuOn", &imuFlagReadback, sizeof(imuFlagReadback)) ==
-                        sizeof(imuFlagReadback) &&
-                    imuFlagReadback == imuFlag;
-    lastPersistOk = ok;
-    return ok;
-}
 
 void publish(const Tunables& value) {
     portENTER_CRITICAL(&mux);
@@ -98,26 +55,19 @@ void publish(const Tunables& value) {
 } // namespace
 
 void TunablesStore::init() {
-    writer = xSemaphoreCreateMutex();
-    configASSERT(writer != nullptr);
-    available = prefs.begin("vario", false);
-    lastPersistOk = false;
-    strongSinkAdjusted = false;
     imuFusionEnabled_ = true;
 
-    current.fusion = {VarioTuning::COMP_FILTER_ALPHA,
-                      VarioTuning::KF_ACCEL_VAR,
-                      VarioTuning::KF_ACCEL_BIAS_VAR,
-                      VarioTuning::KF_BARO_VAR,
-                      1013.25f,
-                      VarioTuning::KF_ADAPT_FACTOR};
-    current.audio = {VarioTuning::CLIMB_DEADBAND_MPS, VarioTuning::CLIMB_MAX_MPS,
-                     VarioTuning::SINK_ALARM_MPS,     AudioTuning::TONE_MIN_HZ,
-                     AudioTuning::TONE_MAX_HZ,        AudioTuning::SINK_TONE_HZ};
-
-    if (available) {
-        persist(current, imuFusionEnabled_.load());
-    }
+    Tunables defaults;
+    defaults.fusion = {VarioTuning::COMP_FILTER_ALPHA,
+                       VarioTuning::KF_ACCEL_VAR,
+                       VarioTuning::KF_ACCEL_BIAS_VAR,
+                       VarioTuning::KF_BARO_VAR,
+                       1013.25f,
+                       VarioTuning::KF_ADAPT_FACTOR};
+    defaults.audio = {VarioTuning::CLIMB_DEADBAND_MPS, VarioTuning::CLIMB_MAX_MPS,
+                      VarioTuning::SINK_ALARM_MPS,     AudioTuning::TONE_MIN_HZ,
+                      AudioTuning::TONE_MAX_HZ,        AudioTuning::SINK_TONE_HZ};
+    publish(defaults);
 }
 
 Tunables TunablesStore::read() {
@@ -125,14 +75,6 @@ Tunables TunablesStore::read() {
     const Tunables result = current;
     portEXIT_CRITICAL(&mux);
     return result;
-}
-
-bool TunablesStore::storageReady() {
-    return available && lastPersistOk;
-}
-
-bool TunablesStore::strongSinkDisabledOnLoad() {
-    return strongSinkAdjusted;
 }
 
 bool TunablesStore::imuFusionEnabled() {
@@ -148,14 +90,9 @@ bool TunablesStore::write(const Tunables& settings) {
 }
 
 bool TunablesStore::write(const Tunables& settings, bool imuEnabled) {
-    if (!fixedTuning(settings) || !validFusion(settings.fusion) || !validAudio(settings.audio) || !writer ||
-        xSemaphoreTake(writer, pdMS_TO_TICKS(1000)) != pdTRUE)
+    if (!fixedTuning(settings) || !validFusion(settings.fusion) || !validAudio(settings.audio))
         return false;
-    const bool ok = persist(settings, imuEnabled);
-    if (ok) {
-        publish(settings);
-        imuFusionEnabled_ = imuEnabled;
-    }
-    xSemaphoreGive(writer);
-    return ok;
+    publish(settings);
+    imuFusionEnabled_ = imuEnabled;
+    return true;
 }

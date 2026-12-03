@@ -1,0 +1,55 @@
+#include "tunables.h"
+
+#include "Preferences.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <string>
+#include <vector>
+
+bool failStorage = false;
+bool failReadback = false;
+std::map<std::string, std::vector<uint8_t>> fakeNvs;
+uint64_t fakeUs = 0;
+uint32_t fakeToneHz = 0, fakeDuty = 0, toneChanges = 0;
+
+static void check(bool condition, const char* message) {
+    if (!condition) {
+        fprintf(stderr, "FAIL: %s\n", message);
+        exit(1);
+    }
+}
+
+int main() {
+    fakeNvs["settings"] = {1, 2, 3};
+    fakeNvs["f_imuOn"] = {0};
+    const auto savedSettings = fakeNvs["settings"];
+    const auto savedImuFlag = fakeNvs["f_imuOn"];
+
+    TunablesStore::init();
+    check(TunablesStore::read().fusion.qnhHpa == 1013.25f,
+          "init ignores persisted tuning values");
+    check(TunablesStore::imuFusionEnabled(),
+          "init ignores persisted IMU-fusion state");
+    check(fakeNvs["settings"] == savedSettings,
+          "init does not overwrite tuning NVS data");
+    check(fakeNvs["f_imuOn"] == savedImuFlag,
+          "init does not overwrite IMU-fusion NVS data");
+
+    auto change = TunablesStore::read();
+    change.audio.volume = 37;
+    check(TunablesStore::write(change),
+          "valid live tuning write succeeds");
+    check(TunablesStore::read().audio.volume == 37,
+          "valid live tuning write publishes in RAM");
+    check(fakeNvs["settings"] == savedSettings,
+          "live tuning write does not modify NVS");
+    check(fakeNvs["f_imuOn"] == savedImuFlag,
+          "live IMU-fusion write does not modify NVS");
+
+    TunablesStore::init();
+    check(TunablesStore::read().audio.volume == 100,
+          "reset restores tuning defaults");
+    printf("PASS: tunables remain RAM-only\n");
+}

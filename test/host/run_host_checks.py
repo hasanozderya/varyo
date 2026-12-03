@@ -154,6 +154,24 @@ with tempfile.TemporaryDirectory(prefix="vario-cpp-checks-") as directory:
     if "--stop-after-imu" in sys.argv:
         raise SystemExit(0)
 
+    tunables_test = out / "tunables_ram_checks.cpp"
+    shutil.copyfile(test_root / "tunables_ram_checks.cpp.in", tunables_test)
+    tunables_executable = out / ("tunables_ram_checks.exe" if os.name == "nt" else "tunables_ram_checks")
+    if os.name == "nt":
+        tunables_command = [str(binary / "cl.exe"), "/nologo", "/EHsc", "/std:c++17", "/W4",
+                            "/DNOMINMAX", "/D_CRT_SECURE_NO_WARNINGS"]
+        tunables_command += ["/I" + str(p) for p in includes]
+        tunables_command += [str(source_root / "tunables.cpp"), str(tunables_test)]
+        tunables_command += ["/Fo" + str(out) + "\\", "/Fe" + str(tunables_executable), "/link"]
+        tunables_command += ["/LIBPATH:" + str(p) for p in libs]
+    else:
+        tunables_command = ["c++", "-std=c++17", "-Wall", "-Wextra",
+                            *["-I" + str(p) for p in includes]]
+        tunables_command += [str(source_root / "tunables.cpp"), str(tunables_test),
+                             "-o", str(tunables_executable)]
+    subprocess.run(tunables_command, cwd=out, env=env, check=True)
+    subprocess.run([str(tunables_executable)], cwd=out, check=True)
+
     bmp_test = out / "bmp3xx_checks.cpp"
     shutil.copyfile(test_root / "bmp3xx_checks.cpp.in", bmp_test)
     bmp_executable = out / ("bmp3xx_checks.exe" if os.name == "nt" else "bmp3xx_checks")

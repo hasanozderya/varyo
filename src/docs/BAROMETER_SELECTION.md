@@ -51,6 +51,6 @@ Fabrika kalibrasyon katsayilari kodda veya NVS'de sabit tutulmaz;
 her acilista sensorun kendi PROM/NVM alanindan okunur ve dogrulanir. Kullaniciya
 ait kalici basinc referansi QNH ayaridir ve normal ayar deposunda saklanir.
 
-BMP388/BMP390 surucusu basinci 4x, sicakligi 8x oversampling ile okur; 50 Hz
-ODR ve IIR katsayisi 3 kullanir. Olcumler zorlamali modda baslatilir ve her
+BMP388/BMP390 surucusu basinci 16x, sicakligi 1x oversampling ile okur; 25 Hz
+ODR ve IIR katsayisi 7 kullanir. Olcumler zorlamali modda baslatilir ve her
 gecerli ornekten sonra sonraki olcum tetiklenir.

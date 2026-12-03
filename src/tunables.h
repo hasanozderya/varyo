@@ -40,8 +40,6 @@ namespace TunablesStore {
 bool validFusion(const FusionParams& f);
 bool validAudio(const AudioParams& a);
 bool fixedTuning(const Tunables& settings);
-bool strongSinkDisabledOnLoad();
-bool storageReady();
 void init(); // seed with compile-time defaults
 Tunables read();
 bool imuFusionEnabled();

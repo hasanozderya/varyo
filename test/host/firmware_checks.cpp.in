@@ -623,20 +623,17 @@ int main() {
         const auto before = TunablesStore::read();
         auto changed = before;
         changed.fusion.qnhHpa = 990;
-        failStorage = true;
-        check(!TunablesStore::write(changed), "storage failure is returned");
-        check(TunablesStore::read().fusion.qnhHpa == before.fusion.qnhHpa,
-              "failed persistence must not silently change live settings");
-        failStorage = false;
         check(TunablesStore::write(changed), "atomic settings write succeeds");
+        check(TunablesStore::read().fusion.qnhHpa == 990,
+              "RAM settings write publishes immediately");
         TunablesStore::init();
-        check(TunablesStore::read().fusion.qnhHpa == 990, "settings survive reload");
+        check(TunablesStore::read().fusion.qnhHpa == 1013.25f,
+              "restart restores compile-time tuning defaults");
         auto invalid = TunablesStore::read();
         invalid.audio.strongSinkMps = -1;
         check(!TunablesStore::write(invalid), "strong sink must be below normal sink threshold");
-        fakeNvs["settings"][8] ^= 0x40;
-        TunablesStore::init();
-        check(TunablesStore::read().fusion.qnhHpa == 1013.25f, "corrupt settings rejected");
+        check(TunablesStore::read().fusion.qnhHpa == 1013.25f,
+              "invalid settings do not alter live values");
     }
     runXcTrackChecks();
     {
@@ -645,18 +642,20 @@ int main() {
         saved.audio.toneMinHz = 600;
         saved.audio.toneMaxHz = 1800;
         saved.audio.sinkToneHz = 300;
-        check(TunablesStore::write(saved), "save reference and legacy default tones together");
+        check(TunablesStore::write(saved), "publish RAM tuning and reference tones");
         TunablesStore::init();
-        auto migrated = TunablesStore::read();
-        check(migrated.audio.toneMinHz == 600 && migrated.audio.toneMaxHz == 1800 &&
-                  migrated.audio.sinkToneHz == 300 && migrated.fusion.qnhHpa == 995,
-              "modern speaker settings remain unchanged with altitude reference");
+        auto reset = TunablesStore::read();
+        check(reset.audio.toneMinHz == AudioTuning::TONE_MIN_HZ &&
+                  reset.audio.toneMaxHz == AudioTuning::TONE_MAX_HZ &&
+                  reset.audio.sinkToneHz == AudioTuning::SINK_TONE_HZ &&
+                  reset.fusion.qnhHpa == 1013.25f,
+              "restart does not restore prior in-RAM speaker settings");
         saved.audio.toneMinHz = 650;
-        check(TunablesStore::write(saved), "save custom settings");
+        check(TunablesStore::write(saved), "publish custom RAM tone settings");
         TunablesStore::init();
-        check(TunablesStore::read().audio.toneMinHz == 650 &&
-                  TunablesStore::read().audio.sinkToneHz == 300,
-              "custom tones survive speaker migration");
+        check(TunablesStore::read().audio.toneMinHz == AudioTuning::TONE_MIN_HZ &&
+                  TunablesStore::read().audio.sinkToneHz == AudioTuning::SINK_TONE_HZ,
+              "custom tones are not persisted across reinit");
     }
     runStabilityChecks();
     runFixedTuningChecks();
