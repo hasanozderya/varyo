@@ -23,6 +23,8 @@ uint64_t fakeUs = 0;
 uint32_t fakeToneHz = 0, fakeDuty = 0, toneChanges = 0;
 int fakeU8g2BoundsErrors = 0, fakeU8g2DrawCalls = 0;
 uint32_t audioRequests = 0;
+uint32_t audioPeriodMs = 0, audioOnMs = 0;
+bool audioSink = false;
 uint32_t audioClipRequests = 0, audioClipStops = 0;
 size_t lastAudioClipSamples = 0;
 int lastAudioClipVolume = 0;
@@ -32,6 +34,13 @@ void AudioOutput::setTone(uint32_t frequency, int volume) {
         ++toneChanges;
     fakeToneHz = frequency;
     fakeDuty = frequency && volume > 0 ? volume : 0;
+}
+void AudioOutput::setVarioTone(uint32_t frequency, int volume, uint32_t periodMs,
+                               uint32_t onMs, bool sink) {
+    audioPeriodMs = periodMs;
+    audioOnMs = onMs;
+    audioSink = sink;
+    setTone(frequency, volume);
 }
 void AudioOutput::playClip(const int16_t*, size_t sampleCount, int volume) {
     ++audioClipRequests;
@@ -51,6 +60,7 @@ void runXcTrackChecks();
 void runStabilityChecks();
 void runCommandChecks();
 void runFixedTuningChecks();
+void runQnhCommandChecks();
 void runRemoteIdChecks();
 void check(bool condition, const char* message) {
     ++checks;
@@ -67,6 +77,11 @@ void tick(Buzzer& b, float v, const AudioParams& a, uint32_t ms = 10, bool valid
     b.update(v, a, valid);
 }
 int main() {
+    if (getenv("VARIO_QNH_CHECKS")) {
+        runQnhCommandChecks();
+        printf("PASS: QNH BLE command persistence checks\n");
+        return 0;
+    }
     if (getenv("VARIO_FIXED_TUNING_CHECKS")) {
         runFixedTuningChecks();
         printf("PASS: fixed tuning checks\n");
@@ -108,7 +123,7 @@ int main() {
           "persistent IMU rejection falls back after its grace window");
     {
         AudioPcm pcm;
-        int16_t samples[3200]{};
+        int16_t samples[1600]{};
         pcm.render(samples, 1600, 0, 100);
         bool silent = true;
         for (auto s : samples)
@@ -118,42 +133,40 @@ int main() {
         pcm.render(samples, 1600, 1000, 100);
         double energy = 0, sum = 0;
         int crossings = 0, peak = 0;
-        bool stereo = true;
         for (int i = 0; i < 1600; ++i) {
-            stereo &= samples[i * 2] == samples[i * 2 + 1];
-            const int s = samples[i * 2];
+            const int s = samples[i];
             peak = std::max(peak, abs(s));
             energy += (double)s * s;
             sum += s;
-            if (i && samples[(i - 1) * 2] < 0 && s >= 0)
+            if (i && samples[i - 1] < 0 && s >= 0)
                 ++crossings;
         }
         const double rms = sqrt(energy / 1600);
-        check(stereo, "PCM channels match");
-        check(peak <= 26213 && rms > 18500 && rms < 18560, "sine RMS and 80 percent peak limit");
+        check(peak < 16500 && rms > 10300 && rms < 10450,
+              "harmonic tone respects master gain and peak limit");
         check(fabs(sum / 1600) < 1 && crossings >= 99 && crossings <= 100,
               "1 kHz sine frequency and zero DC");
         pcm.render(samples, 1600, 1000, 50);
         pcm.render(samples, 1600, 1000, 50);
         energy = 0;
         for (int i = 0; i < 1600; ++i)
-            energy += (double)samples[i * 2] * samples[i * 2];
+            energy += (double)samples[i] * samples[i];
         check(fabs(sqrt(energy / 1600) / rms - .5) < .001, "volume scales sine amplitude");
         pcm.render(samples, 1600, 0, 100);
         silent = true;
-        for (int i = 80 * 2; i < 3200; ++i)
+        for (int i = 192; i < 1600; ++i)
             silent &= samples[i] == 0;
-        check(silent, "tone fades to exact silence within 5 ms");
+        check(silent, "tone fades to exact silence within 12 ms");
         pcm.render(samples, 1600, 99999, 100);
         silent = true;
         for (auto s : samples)
             silent &= s == 0;
         check(silent, "invalid frequency remains silent");
         AudioPcm whole, split;
-        int16_t a[256], b[256];
+        int16_t a[128], b[128];
         whole.render(a, 128, 777, 100);
         split.render(b, 64, 777, 100);
-        split.render(b + 128, 64, 777, 100);
+        split.render(b + 64, 64, 777, 100);
         check(memcmp(a, b, sizeof(a)) == 0, "phase and envelope continue across DMA blocks");
         AudioToneRequest request{1000, 100, 0xfffffff0u};
         check(request.effectiveFrequency(0x000000b7u) == 1000,
@@ -497,13 +510,16 @@ int main() {
         tick(b, -.5f, a);
         check(fakeDuty == 0, "normal sink below threshold must be silent");
         tick(b, -2.1f, a);
-        check(fakeDuty != 0, "configured sink threshold starts sound");
+        check(fakeDuty != 0 && audioSink && audioPeriodMs == 0,
+              "configured sink threshold starts continuous sink sound");
         tick(b, -1.98f, a);
         check(fakeDuty != 0, "sink hysteresis holds near threshold");
         tick(b, -1.8f, a);
         check(fakeDuty == 0, "sink releases outside hysteresis");
         tick(b, .2f, a);
-        check(fakeDuty != 0, "climb starts promptly");
+        check(fakeDuty != 0 && !audioSink && audioPeriodMs >= 120 && audioPeriodMs <= 700 &&
+                  audioOnMs == (uint32_t)(audioPeriodMs * 0.45f),
+              "climb sends a 45 percent duty cycle to PCM");
         const auto changes = toneChanges;
         const auto requests = audioRequests;
         tick(b, .2f, a);
@@ -661,5 +677,6 @@ int main() {
     runFixedTuningChecks();
     runCommandChecks();
     runRemoteIdChecks();
+    runQnhCommandChecks();
     printf("PASS: %u production C++ checks\n", checks);
 }

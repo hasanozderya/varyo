@@ -47,14 +47,26 @@ void Buzzer::tone(uint32_t frequency, int volume) {
     AudioOutput::setTone(frequency, volume);
 }
 void Buzzer::update(float v, const AudioParams& p, bool valid) {
-    const uint32_t now = micros(), ms = millis();
+    const uint32_t ms = millis();
+    if (!p.enabled || p.volume == 0) {
+        mode_ = Mode::Quiet;
+        modeSinceMs_ = ms;
+        pendingVoice_ = nullptr;
+        pendingVoiceSamples_ = 0;
+        notificationTone_ = NotificationTone::None;
+        AudioOutput::stopClip();
+        tone(0, 0);
+        return;
+    }
     const float h = p.hysteresisMps;
     Mode next = Mode::Quiet;
     if (!valid || !isfinite(v))
         next = Mode::Fault;
-    else if (p.strongSinkMps < 0 && v < p.strongSinkMps + (mode_ == Mode::Alarm ? h : 0))
+    else if (p.sinkAlarmEnabled && p.strongSinkMps < 0 &&
+             v < p.strongSinkMps + (mode_ == Mode::Alarm ? h : 0))
         next = Mode::Alarm;
-    else if (v < p.sinkAlarmMps + (mode_ == Mode::Sink ? h : 0))
+    else if (p.sinkAlarmEnabled &&
+             v < p.sinkAlarmMps + (mode_ == Mode::Sink ? h : 0))
         next = Mode::Sink;
     else if (v > fmaxf(0, p.climbDeadbandMps - (mode_ == Mode::Climb ? h : 0)))
         next = Mode::Climb;
@@ -63,8 +75,6 @@ void Buzzer::update(float v, const AudioParams& p, bool valid) {
     if (next != mode_) {
         mode_ = next;
         modeSinceMs_ = ms;
-        toneOn_ = false;
-        nextEventUs_ = now;
         if (mode_ == Mode::Fault || mode_ == Mode::Alarm) {
             pendingVoice_ = nullptr;
             pendingVoiceSamples_ = 0;
@@ -139,22 +149,35 @@ void Buzzer::update(float v, const AudioParams& p, bool valid) {
         const float t =
             constrain((p.sinkAlarmMps - v) / fmaxf(1.0f, fabsf(p.sinkAlarmMps)), 0.0f, 1.0f);
         const int minimumSinkHz = min(p.sinkToneHz, 350);
-        tone((uint32_t)(p.sinkToneHz - t * (p.sinkToneHz - minimumSinkHz)), p.volume);
+        AudioOutput::setVarioTone((uint32_t)(p.sinkToneHz - t * (p.sinkToneHz - minimumSinkHz)),
+                                  p.volume, 0, 0, true);
         return;
     }
-    const float t =
+    float t =
         constrain((v - p.climbDeadbandMps) / (p.climbMaxMps - p.climbDeadbandMps), 0.0f, 1.0f);
-    const uint32_t frequency = mode_ == Mode::Weak
-                                   ? p.toneMinHz
-                                   : (uint32_t)(p.toneMinHz + t * (p.toneMaxHz - p.toneMinHz));
-    const uint32_t periodUs =
-        mode_ == Mode::Weak
-            ? 1200000
-            : (uint32_t)(p.periodMaxMs - t * (p.periodMaxMs - p.periodMinMs)) * 1000;
-    const uint32_t onUs = mode_ == Mode::Weak ? 65000 : (uint32_t)(periodUs * 0.45f);
-    if ((int32_t)(now - nextEventUs_) >= 0) {
-        toneOn_ = !toneOn_;
-        nextEventUs_ = now + (toneOn_ ? onUs : periodUs - onUs);
+    if (p.curveType == ResponseCurve::Logarithmic)
+        t = log1pf(4.0f * t) / log1pf(4.0f);
+
+    int profileMinHz = 480;
+    int profileMaxHz = 1650;
+    if (p.pitchProfile == PitchProfile::Bass) {
+        profileMinHz = 420;
+        profileMaxHz = 1400;
+    } else if (p.pitchProfile == PitchProfile::Treble) {
+        profileMinHz = 600;
+        profileMaxHz = 2000;
     }
-    tone(toneOn_ ? frequency : 0, p.volume);
+    const uint32_t frequency =
+        mode_ == Mode::Weak
+            ? profileMinHz
+            : (uint32_t)(profileMinHz + t * (profileMaxHz - profileMinHz));
+    const int periodMinMs =
+        constrain(p.periodMinMs, 100, 250);
+    const uint32_t periodMs =
+        mode_ == Mode::Weak
+            ? 1200
+            : (uint32_t)(p.periodMaxMs - t * (p.periodMaxMs - periodMinMs));
+    const uint32_t onMs =
+        mode_ == Mode::Weak ? 65 : (uint32_t)(periodMs * AudioTuning::BEEP_DUTY_FRACTION);
+    AudioOutput::setVarioTone(frequency, p.volume, periodMs, onMs, false);
 }

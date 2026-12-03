@@ -14,10 +14,9 @@ class Buzzer {
     enum class NotificationTone { None, GpsAcquired, GpsLost };
     void tone(uint32_t frequency, int volume);
     Mode mode_ = Mode::Quiet;
-    uint32_t modeSinceMs_ = 0, nextEventUs_ = 0;
+    uint32_t modeSinceMs_ = 0;
     const int16_t* pendingVoice_ = nullptr;
     size_t pendingVoiceSamples_ = 0;
     NotificationTone notificationTone_ = NotificationTone::None;
     uint32_t notificationSinceMs_ = 0;
-    bool toneOn_ = false;
 };

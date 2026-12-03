@@ -117,7 +117,7 @@ Aşağıdaki her satırın sonuna LF ekle. Sayılarda ondalık ayırıcı noktad
 ```json
 {"id":1,"cmd":"status"}
 {"id":2,"cmd":"getSettings"}
-{"id":3,"cmd":"setSettings","params":{"fusion":{"qnh":1013.25},"audio":{"toneMin":700,"toneMax":2200,"sinkTone":450,"strongSink":-5,"hysteresis":0.05,"volume":80,"periodMin":120,"periodMax":700,"weakLift":false,"altitudeAlert":true,"altitudeLimit":2500,"altitudeMargin":100}}}
+{"id":3,"cmd":"setSettings","params":{"fusion":{"qnh":1013.25},"audio":{"enabled":true,"volume":55,"deadband":0.14,"sinkAlarmEnabled":true,"sinkAlarm":-2.2,"pitchProfile":"balanced","curveType":"logarithmic","periodMin":130}}}
 {"id":5,"cmd":"calibrateAltitude","params":{"altitude":975}}
 {"id":6,"cmd":"calibrateImu","params":{"ground":true}}
 {"id":7,"cmd":"getLog"}
@@ -130,26 +130,32 @@ Aşağıdaki her satırın sonuna LF ekle. Sayılarda ondalık ayırıcı noktad
   `status.capabilities.partialSettings` destek bilgisidir. Gönderilen bölüm boş olamaz. Eksik
   alanlar mevcut değeri korur; iki bölüm birlikte doğrulanıp atomik olarak uygulanır. Bilinmeyen
   alanlar, yinelenen anahtarlar ve string olarak gönderilen sayılar reddedilir.
-  `getSettings` sonucu `fusion` ve `audio` nesnelerini içerir. Mevcut NVS kayıt
-  mekanizması kullanılır; yeniden açılışta bu ayarlar yüklenir. Ayarlar yalnızca
-  `settings` adlı, sağlama toplamlı tek kayıt olarak saklanır. Başarısız yazma
-  `settings_save_failed` döndürür; çalışan RAM ayarları değiştirilmez.
+  `getSettings` sonucu `fusion` ve `audio` nesnelerini içerir. QNH
+  `vario / qnh` ve ses ayarları `vario / audio_settings` NVS kayıtlarında saklanır;
+  yeniden açılışta geçerli kayıtlar yüklenir. Eksik veya bozuk ses kaydı varsayılan
+  değerleri kullanır. QNH yazma veya doğrulama
+  hatası `settings_save_failed` döndürür; çalışan RAM ayarları değiştirilmez.
+  Doğrulama hatasında yazma gerçekleşmiş olabileceğinden yeniden açılışta
+  kaydedilmiş yeni QNH yüklenebilir.
 - `alpha`, `kfA`, `kfAB`, `kfBaro`, `kAdapt`, `deadband`, `climbMax` ve
   `sinkAlarm` değerleri `tuning_defaults.h` içinde sabittir. `getSettings` bu
   değerleri döndürür. Android uygulaması bu sabit alanları okumaz veya
   `setSettings` ile göndermez. `qnh` [800,1100] hPa değiştirilebilir.
-- Frekanslar tam sayı [150,5000] Hz; `toneMax` >= `toneMin`.
-  `sinkAlarm` normal çöküş sesinin gerçek başlangıç eşiğidir. `strongSink` ayrı
-  güçlü çöküş bildirimi: 0 kapalı, aksi halde [-25,sinkAlarm) m/s.
-  `hysteresis`: [0,0.3] m/s; `volume`: tamsayı [0,100] (0 tüm sesi kapatır);
-  `periodMin`/`periodMax`: tamsayı [60,2000] ms, min ≤ max; `weakLift`: boolean.
+- Ses ayarları: `enabled` boolean; `volume` tamsayı [0,100] (0 tüm sesi kapatır);
+  `deadband` [0.10,0.50] m/s; `sinkAlarmEnabled` boolean;
+  `sinkAlarm` etkin çöküş alarmında [-4,-1] m/s.
+- `pitchProfile`: `bass`, `balanced` veya `treble`. Bas 420–1400 Hz,
+  dengeli 480–1650 Hz, tiz 600–2000 Hz aralığı kullanır.
+- `curveType`: `logarithmic` veya `linear`.
+- `periodMin`: tamsayı [100,250] ms; maksimum bip periyodu 700 ms'dir.
   `altitudeAlert`: boolean; `altitudeLimit`: [-500,9000] m;
   `altitudeMargin`: [20,1000] m. Uyarı, yalnız uçuş durumunda
   `altitudeLimit-altitudeMargin` seviyesine çıkıldığında bir kez çalar ve eşikten
   50 m aşağı inilmeden yeniden kurulmaz.
   Ses yüzdesi PCM genlik seviyesidir; I2S çıkışı kullanılır.
 - `calibrateAltitude`: metre cinsinden [-500,9000], güncel barometre ölçümü
-  gerekir. QNH'yi hesaplar; ölçüm görevi filtreleri yeni referansa dönüştürür,
+  gerekir. QNH'yi hesaplayıp NVS'ye kaydeder; kaydetme hatası
+  `settings_save_failed` döndürür. Ölçüm görevi filtreleri yeni referansa dönüştürür,
   dikey hızı sıfırlamaz. İlk yeni referanslı telemetride bit6 değişir; uygulama
   o örnekte irtifa geçmişini ve bağıl irtifa referansını yeniden başlatmalıdır.
 - `calibrateImu`: yalnız yerde hareketsizken başlat. Yanıttaki `accepted:true`

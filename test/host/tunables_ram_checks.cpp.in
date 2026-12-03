@@ -28,6 +28,62 @@ int main() {
     const auto savedImuFlag = fakeNvs["f_imuOn"];
 
     TunablesStore::init();
+    const AudioParams defaults = TunablesStore::read().audio;
+    check(defaults.enabled,
+          "audio is enabled by default");
+    check(defaults.volume == 55,
+          "default audio volume is 55 percent");
+    check(defaults.climbDeadbandMps == 0.14f,
+          "default climb deadband is 0.14 m/s");
+    check(defaults.sinkAlarmEnabled,
+          "sink alarm is enabled by default");
+    check(defaults.sinkAlarmMps == -2.20f,
+          "default sink alarm threshold is -2.20 m/s");
+    check(defaults.pitchProfile == PitchProfile::Balanced,
+          "balanced pitch profile is the default");
+    check(defaults.curveType == ResponseCurve::Logarithmic,
+          "logarithmic response curve is the default");
+    check(defaults.periodMinMs == 130,
+          "default minimum beep period is 130 ms");
+    check(defaults.periodMaxMs == 700,
+          "default maximum beep period is 700 ms");
+
+    auto invalid = defaults;
+    invalid.climbDeadbandMps = 0.09f;
+    check(!TunablesStore::validAudio(invalid),
+          "climb deadband below 0.10 m/s is rejected");
+    invalid = defaults;
+    invalid.climbDeadbandMps = 0.51f;
+    check(!TunablesStore::validAudio(invalid),
+          "climb deadband above 0.50 m/s is rejected");
+    invalid = defaults;
+    invalid.sinkAlarmMps = -0.90f;
+    check(!TunablesStore::validAudio(invalid),
+          "sink alarm above -1.00 m/s is rejected");
+    invalid = defaults;
+    invalid.sinkAlarmMps = -4.10f;
+    check(!TunablesStore::validAudio(invalid),
+          "sink alarm below -4.00 m/s is rejected");
+    invalid = defaults;
+    invalid.volume = -1;
+    check(!TunablesStore::validAudio(invalid),
+          "negative volume is rejected");
+    invalid = defaults;
+    invalid.periodMinMs = 99;
+    check(!TunablesStore::validAudio(invalid),
+          "minimum beep period below 100 ms is rejected");
+    invalid = defaults;
+    invalid.periodMinMs = 251;
+    check(!TunablesStore::validAudio(invalid),
+          "minimum beep period above 250 ms is rejected");
+    invalid = defaults;
+    invalid.pitchProfile = (PitchProfile)99;
+    check(!TunablesStore::validAudio(invalid),
+          "unknown pitch profile is rejected");
+    invalid = defaults;
+    invalid.curveType = (ResponseCurve)99;
+    check(!TunablesStore::validAudio(invalid),
+          "unknown response curve is rejected");
     check(TunablesStore::read().fusion.qnhHpa == 1013.25f,
           "init ignores persisted tuning values");
     check(TunablesStore::imuFusionEnabled(),
@@ -49,7 +105,65 @@ int main() {
           "live IMU-fusion write does not modify NVS");
 
     TunablesStore::init();
-    check(TunablesStore::read().audio.volume == 100,
-          "reset restores tuning defaults");
-    printf("PASS: tunables remain RAM-only\n");
+    check(TunablesStore::read().audio.volume == 37,
+          "persisted audio survives restart");
+
+    change = TunablesStore::read();
+    change.fusion.qnhHpa = 998.5f;
+    change.audio.volume = 37;
+    check(TunablesStore::write(change), "valid QNH is saved");
+    check(fakeNvs.count("qnh") == 1, "QNH has its own NVS record");
+    check(fakeNvs.count("audio_settings") == 1,
+          "audio settings have their own NVS record");
+    TunablesStore::init();
+    check(TunablesStore::read().fusion.qnhHpa == 998.5f,
+          "saved QNH survives restart");
+    check(TunablesStore::read().audio.volume == 37,
+          "audio persists with the QNH record");
+
+    change = TunablesStore::read();
+    failStorage = true;
+    change.audio.volume = 41;
+    check(!TunablesStore::write(change),
+          "audio storage failure is reported");
+    check(TunablesStore::read().audio.volume == 37,
+          "failed audio write does not publish in RAM");
+    failStorage = false;
+    TunablesStore::init();
+
+    change = TunablesStore::read();
+    change.fusion.qnhHpa = 1001.0f;
+    change.audio.volume = 45;
+    failStorage = true;
+    check(!TunablesStore::write(change), "QNH storage failure is reported");
+    check(TunablesStore::read().fusion.qnhHpa == 998.5f &&
+              TunablesStore::read().audio.volume == 37,
+          "failed QNH write does not publish any settings");
+    failStorage = false;
+    TunablesStore::init();
+    check(TunablesStore::read().fusion.qnhHpa == 998.5f,
+          "failed QNH write retains saved value");
+
+    failReadback = true;
+    check(!TunablesStore::write(change), "QNH readback failure is reported");
+    check(TunablesStore::read().fusion.qnhHpa == 998.5f &&
+              TunablesStore::read().audio.volume == 37,
+          "unverified QNH is not published in RAM");
+    failReadback = false;
+    TunablesStore::init();
+    check(TunablesStore::read().fusion.qnhHpa == 1001.0f,
+          "a write may persist even when its readback fails");
+
+    const float invalidQnh = 1200.0f;
+    fakeNvs["qnh"] = std::vector<uint8_t>(
+        reinterpret_cast<const uint8_t*>(&invalidQnh),
+        reinterpret_cast<const uint8_t*>(&invalidQnh) + sizeof(invalidQnh));
+    TunablesStore::init();
+    check(TunablesStore::read().fusion.qnhHpa == 1013.25f,
+          "invalid saved QNH falls back to default");
+    fakeNvs["audio_settings"] = {1, 2, 3};
+    TunablesStore::init();
+    check(TunablesStore::read().audio.volume == 55,
+          "invalid saved audio falls back to default");
+    printf("PASS: QNH and persistent audio settings\n");
 }

@@ -123,6 +123,36 @@ bool patchBool(cJSON* params, const char* key, bool& value) {
     value = cJSON_IsTrue(item);
     return true;
 }
+bool patchPitchProfile(cJSON* params, PitchProfile& value) {
+    if (!cJSON_HasObjectItem(params, "pitchProfile"))
+        return true;
+    const cJSON* item = cJSON_GetObjectItemCaseSensitive(params, "pitchProfile");
+    if (!cJSON_IsString(item))
+        return false;
+    if (!strcmp(item->valuestring, "bass"))
+        value = PitchProfile::Bass;
+    else if (!strcmp(item->valuestring, "balanced"))
+        value = PitchProfile::Balanced;
+    else if (!strcmp(item->valuestring, "treble"))
+        value = PitchProfile::Treble;
+    else
+        return false;
+    return true;
+}
+bool patchResponseCurve(cJSON* params, ResponseCurve& value) {
+    if (!cJSON_HasObjectItem(params, "curveType"))
+        return true;
+    const cJSON* item = cJSON_GetObjectItemCaseSensitive(params, "curveType");
+    if (!cJSON_IsString(item))
+        return false;
+    if (!strcmp(item->valuestring, "linear"))
+        value = ResponseCurve::Linear;
+    else if (!strcmp(item->valuestring, "logarithmic"))
+        value = ResponseCurve::Logarithmic;
+    else
+        return false;
+    return true;
+}
 void settings(cJSON* out) {
     const Tunables t = TunablesStore::read();
     cJSON* f = cJSON_AddObjectToObject(out, "fusion");
@@ -134,21 +164,22 @@ void settings(cJSON* out) {
     cJSON_AddNumberToObject(f, "kAdapt", t.fusion.kAdaptFactor);
     cJSON_AddBoolToObject(f, "imuEnabled", TunablesStore::imuFusionEnabled());
     cJSON* a = cJSON_AddObjectToObject(out, "audio");
+    cJSON_AddBoolToObject(a, "enabled", t.audio.enabled);
     cJSON_AddNumberToObject(a, "deadband", t.audio.climbDeadbandMps);
-    cJSON_AddNumberToObject(a, "climbMax", t.audio.climbMaxMps);
     cJSON_AddNumberToObject(a, "sinkAlarm", t.audio.sinkAlarmMps);
-    cJSON_AddNumberToObject(a, "toneMin", t.audio.toneMinHz);
-    cJSON_AddNumberToObject(a, "toneMax", t.audio.toneMaxHz);
-    cJSON_AddNumberToObject(a, "sinkTone", t.audio.sinkToneHz);
-    cJSON_AddNumberToObject(a, "strongSink", t.audio.strongSinkMps);
-    cJSON_AddNumberToObject(a, "hysteresis", t.audio.hysteresisMps);
     cJSON_AddNumberToObject(a, "volume", t.audio.volume);
     cJSON_AddNumberToObject(a, "periodMin", t.audio.periodMinMs);
-    cJSON_AddNumberToObject(a, "periodMax", t.audio.periodMaxMs);
-    cJSON_AddBoolToObject(a, "weakLift", t.audio.weakLift);
-    cJSON_AddBoolToObject(a, "altitudeAlert", t.audio.altitudeAlertEnabled);
-    cJSON_AddNumberToObject(a, "altitudeLimit", t.audio.altitudeLimitM);
-    cJSON_AddNumberToObject(a, "altitudeMargin", t.audio.altitudeWarningMarginM);
+    cJSON_AddBoolToObject(a, "sinkAlarmEnabled", t.audio.sinkAlarmEnabled);
+    cJSON_AddStringToObject(a, "pitchProfile",
+                            t.audio.pitchProfile == PitchProfile::Bass
+                                ? "bass"
+                                : t.audio.pitchProfile == PitchProfile::Treble
+                                      ? "treble"
+                                      : "balanced");
+    cJSON_AddStringToObject(a, "curveType",
+                            t.audio.curveType == ResponseCurve::Linear
+                                ? "linear"
+                                : "logarithmic");
 }
 void remoteSettings(cJSON* out) {
     const auto s = RemoteIdStore::settings();
@@ -364,7 +395,8 @@ String executeBleCommand(const char* jsonLine) {
             (fusion && (!cJSON_IsObject(fusion) || !fusion->child ||
                         !allowed(fusion, "|alpha||kfA||kfAB||kfBaro||qnh||kAdapt||imuEnabled|"))) ||
             (audio && (!cJSON_IsObject(audio) || !audio->child ||
-                       !allowed(audio, "|deadband||climbMax||sinkAlarm||toneMin||toneMax||sinkTone|"
+                       !allowed(audio, "|enabled||deadband||climbMax||sinkAlarmEnabled||sinkAlarm|"
+                                       "|pitchProfile||curveType||toneMin||toneMax||sinkTone|"
                                        "|strongSink||hysteresis||volume||periodMin||periodMax||"
                                        "weakLift||altitudeAlert||altitudeLimit||altitudeMargin|"))))
             return fail("invalid_params");
@@ -377,17 +409,21 @@ String executeBleCommand(const char* jsonLine) {
             !patchFloat(fusion, "qnh", t.fusion.qnhHpa) ||
             !patchFloat(fusion, "kAdapt", t.fusion.kAdaptFactor) ||
             !patchBool(fusion, "imuEnabled", imuEnabled) ||
+            !patchBool(audio, "enabled", t.audio.enabled) ||
             !patchFloat(audio, "deadband", t.audio.climbDeadbandMps) ||
             !patchFloat(audio, "climbMax", t.audio.climbMaxMps) ||
+            !patchBool(audio, "sinkAlarmEnabled", t.audio.sinkAlarmEnabled) ||
             !patchFloat(audio, "sinkAlarm", t.audio.sinkAlarmMps) ||
+            !patchPitchProfile(audio, t.audio.pitchProfile) ||
+            !patchResponseCurve(audio, t.audio.curveType) ||
             !patchTone(audio, "toneMin", t.audio.toneMinHz) ||
             !patchTone(audio, "toneMax", t.audio.toneMaxHz) ||
             !patchTone(audio, "sinkTone", t.audio.sinkToneHz) ||
             !patchFloat(audio, "strongSink", t.audio.strongSinkMps) ||
             !patchFloat(audio, "hysteresis", t.audio.hysteresisMps) ||
             !patchInt(audio, "volume", t.audio.volume, 0, 100) ||
-            !patchInt(audio, "periodMin", t.audio.periodMinMs, 60, 2000) ||
-            !patchInt(audio, "periodMax", t.audio.periodMaxMs, 60, 2000) ||
+            !patchInt(audio, "periodMin", t.audio.periodMinMs, 100, 250) ||
+            !patchInt(audio, "periodMax", t.audio.periodMaxMs, 700, 700) ||
             !patchBool(audio, "weakLift", t.audio.weakLift) ||
             !patchBool(audio, "altitudeAlert", t.audio.altitudeAlertEnabled) ||
             !patchFloat(audio, "altitudeLimit", t.audio.altitudeLimitM) ||
@@ -398,7 +434,7 @@ String executeBleCommand(const char* jsonLine) {
         if (!TunablesStore::validFusion(t.fusion) || !TunablesStore::validAudio(t.audio))
             return fail("invalid_settings");
         if (!TunablesStore::write(t, imuEnabled))
-            return fail("invalid_settings");
+            return fail("settings_save_failed");
         settings(result.get());
     } else if (!strcmp(cmd, "calibrateAltitude")) {
         double altitude;
@@ -415,7 +451,7 @@ String executeBleCommand(const char* jsonLine) {
         if (!TunablesStore::validFusion(t.fusion))
             return fail("invalid_qnh");
         if (!TunablesStore::write(t))
-            return fail("invalid_settings");
+            return fail("settings_save_failed");
         cJSON_AddNumberToObject(result.get(), "qnh", qnh);
         cJSON_AddNumberToObject(result.get(), "altitude", altitude);
     } else if (!strcmp(cmd, "calibrateImu")) {

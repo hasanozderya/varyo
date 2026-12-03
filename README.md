@@ -12,6 +12,7 @@ ESP32-S3 tabanlı barometrik varyometre; IMU, UART GPS, ILI9341 TFT ve MAX98357A
 - Filtre/QNH ve ses ayarlarının atomik kaydı ve geri okuma doğrulaması.
 - Yalnız filtre veya yalnız ses grubunu güncelleme; diğer değerler korunur.
 - 16 kHz I2S vario sesleri, Türkçe uçuş/irtifa bildirimleri, hafif GPS durum tonları ve anlık ses kapatma.
+- Vario tonları %18 ikinci harmonik ve 12 ms yumuşak geçiş kullanır; çöküş tonuna %15 üçüncü harmonik eklenir. MAX98357A için I2S mono slot kullanılır.
 - Gerçek ses çıkışı ve ayar depolama sağlık bilgisi.
 - GPS hareket/geçerlilik denetimi, uçuş başlangıç/bitiş durumu ve süre.
 - RAM'de 30 dakika, 1 Hz trend geçmişi; sayfalı BLE erişimi.

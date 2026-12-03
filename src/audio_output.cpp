@@ -46,7 +46,7 @@ esp_err_t openChannel(i2s_chan_handle_t& tx) {
     i2s_std_config_t config{};
     config.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AudioPcm::SAMPLE_RATE);
     config.slot_cfg =
-        I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+        I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO);
     config.gpio_cfg.mclk = I2S_GPIO_UNUSED;
     config.gpio_cfg.bclk = (gpio_num_t)Pins::AUDIO_BCLK;
     config.gpio_cfg.ws = (gpio_num_t)Pins::AUDIO_WS;
@@ -63,7 +63,7 @@ esp_err_t openChannel(i2s_chan_handle_t& tx) {
 }
 
 void task(void*) {
-    int16_t samples[FRAMES * 2];
+    int16_t samples[FRAMES];
     esp_err_t previousError = ESP_OK;
     for (;;) {
         i2s_chan_handle_t tx = nullptr;
@@ -80,8 +80,7 @@ void task(void*) {
                 const auto audio = snapshot();
                 const uint32_t nowMs = millis();
                 if (!clip.render(samples, FRAMES, audio.clip, audio.tone, nowMs)) {
-                    pcm.render(samples, FRAMES, audio.tone.effectiveFrequency(nowMs),
-                               audio.tone.volume);
+                    pcm.render(samples, FRAMES, audio.tone, nowMs);
                 }
                 AudioOutput::AudioEvent event;
                 int eventPriority = -1;
@@ -188,7 +187,13 @@ bool AudioOutput::publishEvent(AudioEvent event) {
 }
 
 void AudioOutput::setTone(uint32_t frequency, int volume) {
-    const AudioToneRequest next{frequency, constrain(volume, 0, 100), millis()};
+    setVarioTone(frequency, volume, 0, 0, false);
+}
+
+void AudioOutput::setVarioTone(uint32_t frequency, int volume, uint32_t periodMs,
+                              uint32_t onDurationMs, bool isSinkAlarm) {
+    const AudioToneRequest next{frequency, constrain(volume, 0, 100), millis(), periodMs,
+                                onDurationMs, isSinkAlarm};
     portENTER_CRITICAL(&mux);
     request = next;
     portEXIT_CRITICAL(&mux);

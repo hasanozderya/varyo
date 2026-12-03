@@ -81,16 +81,21 @@ with tempfile.TemporaryDirectory(prefix="vario-cpp-checks-") as directory:
         includes = [test_root / "stubs", source_root, cjson]
         libs = []
 
-    for name in ("power_button_checks", "power_sequence_checks"):
+    for name in ("power_button_checks", "power_sequence_checks", "audio_pcm_checks"):
         test = test_root / (name + ".cpp")
         executable = out / (name + (".exe" if os.name == "nt" else ""))
+        extra_sources = ([source_root / "audio_pcm.cpp", source_root / "buzzer.cpp",
+                          source_root / "generated/voice_prompts.cpp"]
+                         if name == "audio_pcm_checks" else [])
         if os.name == "nt":
             command = [str(binary / "cl.exe"), "/nologo", "/EHsc", "/std:c++17",
-                       *["/I" + str(p) for p in includes], str(test),
+                       *["/I" + str(p) for p in includes], str(test), *map(str, extra_sources),
                        "/Fo" + str(out) + "\\", "/Fe" + str(executable), "/link"]
             command += ["/LIBPATH:" + str(p) for p in libs]
         else:
-            command = ["c++", "-std=c++17", "-Wall", "-Wextra", str(test), "-o", str(executable)]
+            command = ["c++", "-std=c++17", "-Wall", "-Wextra",
+                       "-I" + str(test_root / "stubs"), "-I" + str(source_root),
+                       str(test), *map(str, extra_sources), "-o", str(executable)]
         subprocess.run(command, cwd=out, env=env, check=True)
         subprocess.run([str(executable)], cwd=out, check=True)
 
@@ -139,7 +144,8 @@ with tempfile.TemporaryDirectory(prefix="vario-cpp-checks-") as directory:
                                "/DNOMINMAX", "/D_CRT_SECURE_NO_WARNINGS"]
         calibration_command += ["/I" + str(p) for p in calibration_includes]
         calibration_command += [str(source_root / "imus/imu.cpp"),
-                                str(source_root / "imus/bmi160.cpp"), str(calibration_test)]
+                                str(source_root / "imus/bmi160.cpp"),
+                                str(source_root / "debug_log.cpp"), str(calibration_test)]
         calibration_command += ["/Fo" + str(calibration_dir) + "\\",
                                 "/Fe" + str(calibration_executable), "/link"]
         calibration_command += ["/LIBPATH:" + str(p) for p in libs]
@@ -147,7 +153,8 @@ with tempfile.TemporaryDirectory(prefix="vario-cpp-checks-") as directory:
         calibration_command = ["c++", "-std=c++17", "-Wall", "-Wextra"]
         calibration_command += ["-I" + str(p) for p in calibration_includes]
         calibration_command += [str(source_root / "imus/imu.cpp"),
-                                str(source_root / "imus/bmi160.cpp"), str(calibration_test),
+                                str(source_root / "imus/bmi160.cpp"),
+                                str(source_root / "debug_log.cpp"), str(calibration_test),
                                 "-o", str(calibration_executable)]
     subprocess.run(calibration_command, cwd=out, env=env, check=True)
     subprocess.run([str(calibration_executable)], cwd=out, check=True)
@@ -161,13 +168,15 @@ with tempfile.TemporaryDirectory(prefix="vario-cpp-checks-") as directory:
         tunables_command = [str(binary / "cl.exe"), "/nologo", "/EHsc", "/std:c++17", "/W4",
                             "/DNOMINMAX", "/D_CRT_SECURE_NO_WARNINGS"]
         tunables_command += ["/I" + str(p) for p in includes]
-        tunables_command += [str(source_root / "tunables.cpp"), str(tunables_test)]
+        tunables_command += [str(source_root / "tunables.cpp"), str(source_root / "debug_log.cpp"),
+                             str(tunables_test)]
         tunables_command += ["/Fo" + str(out) + "\\", "/Fe" + str(tunables_executable), "/link"]
         tunables_command += ["/LIBPATH:" + str(p) for p in libs]
     else:
         tunables_command = ["c++", "-std=c++17", "-Wall", "-Wextra",
                             *["-I" + str(p) for p in includes]]
-        tunables_command += [str(source_root / "tunables.cpp"), str(tunables_test),
+        tunables_command += [str(source_root / "tunables.cpp"), str(source_root / "debug_log.cpp"),
+                             str(tunables_test),
                              "-o", str(tunables_executable)]
     subprocess.run(tunables_command, cwd=out, env=env, check=True)
     subprocess.run([str(tunables_executable)], cwd=out, check=True)
