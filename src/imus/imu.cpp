@@ -1,5 +1,7 @@
 #include "imu.h"
 
+#include "../debug_log.h"
+
 #include <freertos/queue.h>
 #include <math.h>
 #include <Preferences.h>
@@ -34,6 +36,21 @@ void Imu::initStorage() {
     saveJobs = xQueueCreate(1, sizeof(SaveJob));
     saveResults = xQueueCreate(1, sizeof(SaveJob));
     configASSERT(saveJobs && saveResults);
+
+    Preferences prefs;
+    if (!prefs.begin("imu_cal", false)) {
+        DebugLog::log("IMU: cannot open calibration storage for cleanup\n");
+        return;
+    }
+    for (uint32_t sensor = IMU_MPU6050; sensor <= IMU_BMX160; ++sensor) {
+        if (sensor == VARIO_IMU_TYPE)
+            continue;
+        char key[12];
+        calibrationKey(sensor, key);
+        if (prefs.isKey(key) && !prefs.remove(key))
+            DebugLog::logf("IMU: failed to remove old calibration %s\n", key);
+    }
+    prefs.end();
 }
 
 void Imu::serviceStorage() {

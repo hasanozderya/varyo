@@ -20,6 +20,16 @@ class Preferences {
 
     void end() {}
 
+    bool isKey(const char* key) {
+        return fakeNvs.find(storageKey(key)) != fakeNvs.end();
+    }
+
+    bool remove(const char* key) {
+        if (failStorage)
+            return false;
+        return fakeNvs.erase(storageKey(key)) != 0;
+    }
+
     size_t getBytesLength(const char* key) {
         const auto it = fakeNvs.find(storageKey(key));
         return it == fakeNvs.end() ? 0 : it->second.size();

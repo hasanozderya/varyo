@@ -1,119 +1,80 @@
-# ESP32-S3 Vario — firmware 2.2.0
+# Varyo firmware
 
-ESP32-S3 tabanlı barometrik varyometre; IMU, UART GPS, ILI9341 TFT ve MAX98357A I2S ses çıkışı ile çalışır. Android istemcisi: C:/Users/ozder/StudioProjects/vario_ble.
+Varyo is an ESP32-S3 barometric variometer. It combines a barometer and IMU for
+vertical-speed estimation, and provides a display, I2S audio, and BLE telemetry
+and controls. GPS and XCTrack output are optional build features.
 
-## Mevcut özellikler
+The firmware version is **2.3.0**. The project is configured for an
+ESP32-S3-DevKitC-1 with 4 MB flash. Its current source defaults are a BMX160 IMU,
+a BMP388 barometer, and a GMG12864-06D ST7565R display. GPS is disabled in the
+standard PlatformIO environment; BLE is enabled.
 
-- 100 Hz ölçüm görevi, sensör füzyonu, barometrik yedek ve sensör kurtarma.
-- Hareket sırasında açılış; isteğe bağlı yerde IMU kalibrasyonu ve NVS saklama.
-- Ölçüm güncelliği ve ölçüm görevi watchdog'u.
-- BLE v1, 20 bayt telemetri; ayrı GPS ve cihaz sağlık karakteristikleri.
-- Kimliği doğrulanmış BLE komutları; altı haneli eşleşme PIN'i TFT'de gösterilir.
-- Filtre/QNH ve ses ayarlarının atomik kaydı ve geri okuma doğrulaması.
-- Yalnız filtre veya yalnız ses grubunu güncelleme; diğer değerler korunur.
-- 16 kHz I2S vario sesleri, Türkçe uçuş/irtifa bildirimleri, hafif GPS durum tonları ve anlık ses kapatma.
-- Vario tonları %18 ikinci harmonik ve 12 ms yumuşak geçiş kullanır; çöküş tonuna %15 üçüncü harmonik eklenir. MAX98357A için I2S mono slot kullanılır.
-- Gerçek ses çıkışı ve ayar depolama sağlık bilgisi.
-- GPS hareket/geçerlilik denetimi, uçuş başlangıç/bitiş durumu ve süre.
-- RAM'de 30 dakika, 1 Hz trend geçmişi; sayfalı BLE erişimi.
-- 320×240 TFT: vario, MSL irtifa, GPS hızı/yönü, eşleşme ve bağlantı durumu.
-- XCTrack NMEA notify akışı; JSON komutları TX indication kullanır.
+## What it does
 
-Hava sahası indirme/irtifaya göre giriş uyarıları, iniş yardımcısı ve kalıcı uçuş/IGC dosyası telefon uygulamasındadır. Firmware uçuş durumunu takip eder; cihaz üzerinde kalıcı uçuş dosyası oluşturmaz. MSL irtifa arazi üzerindeki yüksekliği göstermez; TFT'de MSL değerine dayalı iniş veya arazi güvenliği işareti yoktur.
+- Runs sensor supervision and barometer/IMU vario estimation at 100 Hz, with a
+  barometric fallback when IMU fusion is unavailable.
+- Shows flight data on the selected display and produces vario tones and
+  recorded audio cues through a MAX98357A I2S amplifier.
+- Provides BLE telemetry, settings, status, and trend history. QNH and audio
+  settings are stored on the device; filter tuning constants are fixed in the
+  firmware.
+- Tracks flight state on the device and supports optional GPS and XCTrack data.
+- Supports BLE Legacy OpenDroneID reception and optional experimental
+  broadcasting. Broadcasting is off by default and is not a certification or
+  claim of regulatory compliance.
 
-## Donanım
+The firmware does not provide maps, airspace warnings, landing-site guidance,
+or persistent flight/IGC files. Those are phone-application responsibilities.
+Displayed MSL altitude is not height above terrain. See the [integration
+overview](INTEGRATION.md) and [documentation index](docs/README.md) for the
+current feature boundaries and limitations.
 
-Varsayılan: ESP32-S3-DevKitC-1, 4 MB flash, MS5607 ve MPU6050. Alternatif sensörler src/hardware_config.h içindeki VARIO_BAROMETER_TYPE, VARIO_BAROMETER_ADDRESS, VARIO_IMU_TYPE, VARIO_IMU_ADDRESS makrolarıyla seçilir.
+## Build and run
 
-| GPIO | İşlev |
-|---|---|
-| 8 / 9 | I2C SDA / SCL |
-| 0 / 1 | GPS RX / TX (esp32-s3-devkitc-1 build has GPS disabled; when enabled the default pins are RX=0 / TX=1 and can be overridden with build flags) |
-| 10 / 11 / 12 / 13 | ILI9341 CS / DC / RST / arka ışık |
-| 1 / 2 / 3 | SPI SCK / MOSI / MISO |
-| 4 / 5 / 6 | MAX98357A DATA / BCLK / WS |
-| 7 | Uyku/uyandırma butonu: GPIO7 ile GND arasında normalde açık buton |
+1. Install PlatformIO Core and the ESP32 toolchain used by the project.
+2. Connect the hardware described in [Hardware](docs/HARDWARE.md). Confirm the
+   sensor, display, and I2C addresses in `src/hardware_config.h` before
+   powering the board.
+3. Build the default BLE-enabled firmware:
 
-esp32-s3-devkitc-1 derlemesi `VARIO_ENABLE_GPS=0` ayarlar; GPS, ilgili build flag değerini değiştirerek etkinleştirilebilir. GPS açıkken varsayılan RX/TX pinleri 0/1'dir ve build flag'leriyle ezilebilir.
+   ```powershell
+   pio run -e esp32-s3-devkitc-1
+   ```
 
-GMG12864-06D ST7565R SPI ekranı alternatif olarak seçilebilir; GPIO 10/11/12
-CS/DC/RST, SPI SCK/MOSI/MISO 1/2/3 kullanılır. Panel dikey ve saat yönünün
-tersine 90° döndürülür. Seçim ve bağlantı ayrıntıları için
-[Ekran seçimi](src/docs/DISPLAY_SELECTION.md) belgesine bakın.
+4. Run the host checks:
 
-Batarya ADC girişi ve SD kart bağlantısı tanımlı değildir. MAX98357A hoparlörü SPK+ ve SPK- arasına bağlanır.
+   ```powershell
+   python test/host/run_host_checks.py
+   ```
 
-### Butonla uyku
+   See the [testing guide](docs/TESTING.md#bilinen-host-suite-engeli) for the
+   current host-suite limitation.
 
-BMX160/BMI160, BMP388/BMP390 ve ST7565R seçili ve GPS kapalıyken, cihaz
-butonu en az 3 saniye basılı tutup bırakmak, uçuş ve bilinmeyen durum dahil
-her uçuş durumunda deep sleep başlatır. **Uçuşta yanlışlıkla basılırsa cihaz
-kapanır.** Devam eden IMU kalibrasyonu iptal edilebilir; başlayan kayıtlar
-tamamlandıktan sonra uykuya geçilir. Diğer donanım seçimlerinde butonla uyku
-devre dışıdır.
+5. To flash and inspect serial output:
 
-Uyku öncesinde ekran, sensörler ve Bluetooth kapatılır. Tekrar basmak cihazı
-yeniden başlatır ve açılış kalibrasyonu tekrarlanır. Ekran arka ışığı ayrı
-besleniyorsa ve diğer harici devreler için güç kesimi yapılmamışsa bunlar
-akım tüketmeye devam edebilir. Gerçek akım ve uyandırma fiziksel olarak
-doğrulanmalıdır. Bir sensör uyku komutuna yanıt vermezse cihaz yine uyur;
-bir sonraki açılışta seri tanı çıktısında bildirilir.
+   ```powershell
+   pio run -e esp32-s3-devkitc-1 --target upload
+   pio device monitor
+   ```
 
-## Derleme ve doğrulama
+The default build has GPS disabled. Enable it only after checking the UART and
+SPI pin assignments in the [hardware guide](docs/HARDWARE.md). A successful
+host check or firmware build does not replace testing on the actual board,
+sensors, display, phone, and speaker.
 
-PlatformIO ortamı esp32-s3-devkitc-1; Arduino ESP32 3.3.11 / ESP-IDF 5.5.5 kullanır.
+## Documentation
 
-    python test/host/run_host_checks.py
-    pio run -e esp32-s3-devkitc-1
+- [Documentation index](docs/README.md)
+- [Getting started and build](docs/GETTING_STARTED.md)
+- [Hardware and pin map](docs/HARDWARE.md)
+- [Firmware architecture](docs/ARCHITECTURE.md)
+- [Calibration and saved settings](docs/CALIBRATION.md)
+- [BLE and Android protocol](docs/integrations/BLE_ANDROID.md)
+- [Remote ID](docs/REMOTE_ID.md)
+- [XCTrack setup](docs/integrations/XCTRACK_SETUP.md)
+- [Testing and device acceptance](docs/TESTING.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [Analysis and calibration tools](docs/tools/README.md)
+- [Release history](CHANGELOG.md)
 
-Bluetooth reklamlarını ve BLE görevini tamamen kapatan A/B ölçüm sürümü:
-
-    pio run -e esp32-s3-devkitc-1-no-ble
-    pio run -e esp32-s3-devkitc-1-no-ble --target upload
-
-`esp32-s3-devkitc-1` BLE açık standart sürümdür.
-
-Firmware C++ kaynakları `.clang-format` ile tek tip tutulur. Proje kodunu
-biçimlendirmek veya biçim kontrolü yapmak için Visual Studio LLVM ya da
-bağımsız `clang-format` kullanılabilir:
-
-```powershell
-$clang = (Get-Command clang-format -ErrorAction SilentlyContinue).Source
-if (-not $clang) {
-  $clang = Join-Path $env:ProgramFiles `
-    'Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\clang-format.exe'
-}
-if (-not (Test-Path $clang)) {
-  throw 'clang-format bulunamadı; PATH ya da Visual Studio LLVM kurulumunu kontrol edin.'
-}
-$files = Get-ChildItem src -Recurse -File -Include *.cpp,*.h |
-  Where-Object {
-    $_.FullName -notmatch '[\\/]src[\\/](generated|vendor)[\\/]'
-  } | Select-Object -ExpandProperty FullName
-& $clang -i $files
-& $clang --dry-run --Werror $files
-```
-
-`src/generated` ve `src/vendor` bilinçli olarak kapsam dışıdır; üretilen ve
-üçüncü taraf kaynakların biçimi korunur. Format değişiklikleri davranış,
-sensör ayarı, pin veya BLE protokolü değiştirmemelidir.
-
-Host kontrolleri üretim sensör matematiği, BLE kodlayıcı/JSON komutları, ayarlar, trend/günlük, uçuş/ses yönetimi ve TFT çizimini derleyip çalıştırır. Donanım, RTOS ve NVS taklit edilir. JSON ayrıştırıcısı gerçek cJSON kaynağıdır: yerel PlatformIO ESP-IDF paketinden bulunur; başka sistemde CJSON_SOURCE_DIR ile cJSON.c ve cJSON.h dizini verilir. Windows'ta Visual Studio C++ araçları, diğer sistemlerde C++17 derleyicisi gerekir.
-
-Çıktılar .pio/build/esp32-s3-devkitc-1 dizinindedir: firmware.bin uygulama imajı; firmware.factory.bin önyükleyici ve bölüm tablosu dahil birleşik imajdır.
-
-Cihaza yükleme ve seri izleme ayrı adımlardır:
-
-    pio run -e esp32-s3-devkitc-1 --target upload
-    pio device monitor
-
-Host testi ve derleme gerçek cihaz kabul testi yerine geçmez. Donanımda PIN ile eşleşme, sensör kesilmesi/kurtarılması, GPS kaybı, ses kapatma, yeniden başlatmada ayarların korunması ve hareketli açılış ayrıca doğrulanır.
-
-## Belgeler
-
-- [Entegrasyon](INTEGRATION.md)
-- [BLE paketleri ve komutları](src/docs/BLE_ANDROID.md)
-- [XCTrack kurulumu](src/docs/XCTRACK_SETUP.md)
-- [Ekran seçimi](src/docs/DISPLAY_SELECTION.md)
-- [Canlı basınç dalgalanma analizörü](tools/README_vario_pressure_analyzer.md)
-- [Değişiklikler](CHANGELOG.md)
+Detailed sensor-selection references are linked from the [hardware guide](docs/HARDWARE.md).

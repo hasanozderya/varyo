@@ -28,7 +28,7 @@ namespace VarioDebug {
 constexpr bool SERIAL_CSV = true;
 constexpr uint32_t SERIAL_CSV_HZ = 50;
 constexpr bool BLE_ENABLED = VARIO_ENABLE_BLE != 0;
-constexpr bool MUTE_BUZZER_DURING_DIAG = true;
+constexpr bool MUTE_BUZZER_DURING_DIAG = false;
 constexpr bool AXIS = DEBUG_AXIS != 0;
 constexpr uint32_t AXIS_HZ = 50;
 } // namespace VarioDebug

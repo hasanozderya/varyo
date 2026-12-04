@@ -53,6 +53,46 @@ bool printed(const char* text) {
     return false;
 }
 
+void runQnhCommandChecks() {
+    fakeNvs.clear();
+    failStorage = false;
+    failReadback = false;
+    DebugLog::init();
+    SharedState::init();
+    TunablesStore::init();
+    check(Reply(R"({"id":1,"cmd":"setSettings","params":{"fusion":{"qnh":1001}}})").ok(),
+          "BLE QNH update succeeds");
+    TunablesStore::init();
+    check(TunablesStore::read().fusion.qnhHpa == 1001,
+          "BLE QNH update survives restart");
+
+    failStorage = true;
+    check(Reply(R"({"id":2,"cmd":"setSettings","params":{"fusion":{"qnh":995},"audio":{"volume":42}}})")
+              .error("settings_save_failed") &&
+              TunablesStore::read().fusion.qnhHpa == 1001 &&
+              TunablesStore::read().audio.volume == 100,
+          "QNH storage failure reports error without applying settings");
+
+    fakeUs = 2000000;
+    VarioState state;
+    state.sampleSequence = 1;
+    state.updatedMs = state.baroSampleMs = 2000;
+    state.baroOk = true;
+    state.pressurePa = 95000;
+    SharedState::write(state);
+    check(Reply(R"({"id":3,"cmd":"calibrateAltitude","params":{"altitude":500}})")
+              .error("settings_save_failed") &&
+              TunablesStore::read().fusion.qnhHpa == 1001,
+          "altitude calibration reports QNH storage failure");
+    failStorage = false;
+    check(Reply(R"({"id":4,"cmd":"calibrateAltitude","params":{"altitude":500}})").ok(),
+          "altitude calibration persists QNH");
+    const float calibratedQnh = TunablesStore::read().fusion.qnhHpa;
+    TunablesStore::init();
+    check(TunablesStore::read().fusion.qnhHpa == calibratedQnh,
+          "altitude-calibration QNH survives restart");
+}
+
 void runFixedTuningChecks() {
     DebugLog::init();
     SharedState::init();

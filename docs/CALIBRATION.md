@@ -1,0 +1,61 @@
+# Kalibrasyon ve ayar saklama
+
+Firmware'de kalibrasyon adı altında farklı ömürlere sahip değerler bulunur.
+Sabit sensör düzeltmeleri, açılışta hesaplanan değerler ve kullanıcı
+kalibrasyonlarının saklama davranışı birbirinden farklıdır.
+
+## QNH ve irtifa referansı
+
+QNH ilk açılışta `1013.25 hPa` varsayılır; geçerli kullanıcı ayarı NVS'de
+`vario/qnh` anahtarında saklanır. BLE `setSettings` ile QNH güncellenebilir.
+Yazma geri okunup doğrulanır; başarısız olursa çalışan ayar değiştirilmez ve
+komut hata döndürür.
+
+`calibrateAltitude` geçerli barometre ölçümü ve bilinen irtifa gerektirir.
+Firmware bu referanstan QNH hesaplayıp aynı kalıcı ayara yazar. Yeni irtifa
+referansını alan uygulama kendi irtifa geçmişini yeniden başlatmalıdır.
+Komut alanı, hata yanıtları ve telemetri referans biti
+[BLE rehberinde](integrations/BLE_ANDROID.md) açıklanır.
+
+## Ses ve sabit filtre ayarları
+
+Ses ayarları `vario/audio_settings` anahtarında saklanır ve yazıldıktan sonra
+geri okuma ile doğrulanır. Filtre/fusion katsayıları derleme zamanı
+`src/tuning_defaults.h` içinde sabittir; BLE'den gönderilseler bile yalnız
+derlenmiş değerlerle aynı olduklarında kabul edilirler. QNH ve ses dışındaki
+filtre katsayıları NVS ayarı değildir. IMU fusion açık/kapalı durumu da
+başlangıçta varsayılanına döner.
+
+## İvmeölçer offset ve scale
+
+Üç eksenli sabit ivmeölçer `accelOffsetG` ve `accelScale` düzeltmeleri
+`src/imus/ImuFusion.h` içindeki `ImuFusionConfig` değerlerinden gelir.
+Kalibrasyon dosyası (`src/hardware_config.h`) seçimine göre değil, bu
+yapılandırmaya göre uygulanır; NVS'ye yazılmaz. Katsayıları çıkarmak için
+[IMU seçim rehberindeki altı yüz yöntemi](hardware/IMU_SELECTION.md) ve
+`tools/calibrate_accel.py` aracını kullanın.
+
+## IMU zemin kalibrasyonu
+
+BLE `calibrateImu` komutu yalnızca cihaz kararlı yerdeyken kabul edilir.
+İşlem kısa bir sabit örnek penceresi toplar; kabul yanıtı işlemin bittiği
+anlamına gelmez. Sonucu `status.imuCalibrationStatus` üzerinden izleyin.
+Kalibrasyon sırasında cihazı oynatmayın ve uçuşta başlatmayın.
+
+Başarılı işlem sensör tipine göre ayrı `imu_cal/sensor_<type>` kaydına yalnızca
+üç eksenli gyro bias'ını ve ölçüm sıcaklığını yazar. V5 kayıt biçimi
+kullanılır; önceki V4 kayıtları da okunabilir. Kaydedilen sıcaklıktan 10°C'den
+fazla sapma kalibrasyonun kullanımını geçersiz kılar. Geçerli zemin
+kalibrasyonu yoksa IMU füzyonu devreye girmez ve barometrik yedek kullanılır.
+
+Açılıştaki yönelim, kütleçekimi tabanı ve gyro residual hesabı hareket etmeyen
+örneklerden her başlatmada yeniden yapılır ve RAM'de kalır. Kalıcı gyro
+kalibrasyonu ile karıştırılmamalıdır. Açılışta seçili olmayan bilinen IMU
+tiplerinin eski kalibrasyon kayıtları temizlenir; seçili sensörün kaydı ve
+IMU kalibrasyon alanı dışındaki NVS ayarları korunur.
+
+## İlgili rehberler
+
+- [IMU sensör seçimi ve eksen kalibrasyonu](hardware/IMU_SELECTION.md)
+- [BLE kalibrasyon komutları ve durum alanları](integrations/BLE_ANDROID.md)
+- [Donanım bağlantıları](HARDWARE.md)

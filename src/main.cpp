@@ -48,9 +48,9 @@ void setup() {
     tzset();
     I2CBus::begin();
     SharedState::init();
+    DebugLog::init();
     TunablesStore::init();
     RemoteIdStore::init();
-    DebugLog::init();
     PowerControl::begin();
     Imu::initStorage();
     if (!AudioOutput::begin())

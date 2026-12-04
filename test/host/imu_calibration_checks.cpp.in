@@ -213,7 +213,20 @@ void testNvsWriteFailureDoesNotMarkCalibrationSaved() {
 } // namespace
 
 int main() {
+    for (unsigned sensor = IMU_MPU6050; sensor <= IMU_BMX160; ++sensor)
+        fakeNvs["imu_cal/sensor_" + std::to_string(sensor)] = {(uint8_t)sensor};
+    fakeNvs["imu_cal/unrelated"] = {42};
+    fakeNvs["vario/remoteId"] = {17};
     Imu::initStorage();
+    for (unsigned sensor = IMU_MPU6050; sensor <= IMU_BMX160; ++sensor) {
+        const auto key = "imu_cal/sensor_" + std::to_string(sensor);
+        check(fakeNvs.count(key) == (sensor == VARIO_IMU_TYPE ? 1u : 0u),
+              "only the selected IMU calibration record remains");
+    }
+    check(fakeNvs[nvsKey()] == std::vector<uint8_t>({VARIO_IMU_TYPE}) &&
+              fakeNvs["imu_cal/unrelated"] == std::vector<uint8_t>({42}) &&
+              fakeNvs["vario/remoteId"] == std::vector<uint8_t>({17}),
+          "selected and unrelated NVS records are preserved");
     testMissingOrInvalidCalibrationStartsUncalibrated();
     testV4CalibrationLoadsGyroAndTemperatureOnly();
     testCalibrationTemperatureToleranceBoundary();

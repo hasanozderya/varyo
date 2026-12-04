@@ -9,6 +9,8 @@ extern std::map<std::string, std::vector<uint8_t>> fakeNvs;
 class Preferences {
 public:
     bool begin(const char*, bool) { return true; }
+    void end() {}
+    bool isKey(const char* key) { return fakeNvs.find(key) != fakeNvs.end(); }
     size_t getBytesLength(const char* key) { return fakeNvs[key].size(); }
     size_t getBytes(const char* key, void* dst, size_t size) {
         if (failReadback) return 0;
