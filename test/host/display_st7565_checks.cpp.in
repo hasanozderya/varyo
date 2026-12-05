@@ -42,7 +42,19 @@ int main() {
     gps.courseDeg = 84;
     fakeU8g2Text.clear();
     fakeU8g2TextDraws.clear();
+    const int initialTransfers = fakeU8g2Transfers;
+    fakeUs = 99000;
     display.render(state, gps);
+    if (fakeU8g2Transfers != initialTransfers) {
+        puts("FAIL: first frame must respect the initial transfer interval");
+        return 16;
+    }
+    fakeUs = 100000;
+    display.render(state, gps);
+    if (fakeU8g2Transfers != initialTransfers + 1) {
+        puts("FAIL: first frame must transfer after 100 ms");
+        return 17;
+    }
 
     const auto printed = [](const char* text) {
         for (const auto& value : fakeU8g2Text) if (value == text) return true;
@@ -54,9 +66,9 @@ int main() {
                 return true;
         return false;
     };
-    if (!printed("ALT:-500m") || !printed("GPS:123m") ||
-        !printed("SPD:12.3") || !printed("HDG:84")) {
-        puts("FAIL: ST7565R labels must consistently show a colon and value");
+    if (!printed("-500") || !printed("m") || printed("ALT:-500m") ||
+        !printed("GPS:123m") || !printed("SPD:12.3") || !printed("HDG:84")) {
+        puts("FAIL: ST7565R altitude must render without ALT: prefix alongside GPS/SPD/HDG labels");
         return 4;
     }
     for (const auto& text : fakeU8g2TextDraws) {
@@ -64,6 +76,36 @@ int main() {
             puts("FAIL: ST7565R header text must reserve GPS/Bluetooth icon area");
             return 8;
         }
+    }
+
+    const int firstTransfers = fakeU8g2Transfers;
+    state.altitudeM = -499;
+    fakeUs = 199000;
+    display.render(state, gps);
+    if (fakeU8g2Transfers != firstTransfers) {
+        puts("FAIL: changed frames must not transfer within 100 ms");
+        return 13;
+    }
+    fakeUs = 200000;
+    display.render(state, gps);
+    if (fakeU8g2Transfers != firstTransfers + 1) {
+        puts("FAIL: latest changed frame must transfer at 100 ms");
+        return 14;
+    }
+    fakeUs = 300000;
+    display.render(state, gps);
+    fakeUs = 400000;
+    display.render(state, gps);
+    if (fakeU8g2Transfers != firstTransfers + 1) {
+        puts("FAIL: unchanged frames must not transfer");
+        return 15;
+    }
+    state.altitudeM = -498;
+    fakeUs = 401000;
+    display.render(state, gps);
+    if (fakeU8g2Transfers != firstTransfers + 2) {
+        puts("FAIL: unchanged frames must not postpone a changed frame");
+        return 18;
     }
 
     fakeUs = 700000;
@@ -78,13 +120,14 @@ int main() {
     fakeLink.connected = false;
     gps.fix = false;
     fakeU8g2Xbms.clear();
+    fakeUs = 800000;
     display.render(state, gps);
     if (!fakeU8g2Xbms.empty()) {
         puts("FAIL: inactive GPS and Bluetooth icons must blink off");
         return 6;
     }
 
-    fakeUs = 200000;
+    fakeUs = 1000000;
     display.render(state, gps);
     if (!iconAt(44) || !iconAt(55)) {
         puts("FAIL: inactive GPS and Bluetooth icons must blink on together");
@@ -98,11 +141,26 @@ int main() {
         puts("FAIL: blink off phase must be stable before millis rollover");
         return 9;
     }
-    fakeUs = 205000;
+    fakeUs = (uint64_t)4294967501ULL * 1000ULL;
     display.render(state, gps);
     if (!iconAt(44) || !iconAt(55)) {
         puts("FAIL: blink on phase must continue after millis rollover");
         return 10;
+    }
+    fakeUs = 4294967250ULL * 1000ULL;
+    display.begin();
+    const int rolloverTransfers = fakeU8g2Transfers;
+    fakeUs = 4294967349ULL * 1000ULL;
+    display.render(state, gps);
+    if (fakeU8g2Transfers != rolloverTransfers) {
+        puts("FAIL: rate limit must hold across millis rollover");
+        return 19;
+    }
+    fakeUs = 4294967350ULL * 1000ULL;
+    display.render(state, gps);
+    if (fakeU8g2Transfers != rolloverTransfers + 1) {
+        puts("FAIL: first frame must transfer at 100 ms across rollover");
+        return 20;
     }
     if (!fakeU8g2DrawCalls || fakeU8g2BoundsErrors) return 2;
     puts("PASS: ST7565R renderer stays within the rotated 64-dot width");

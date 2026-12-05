@@ -33,3 +33,8 @@ ST7565R düzeni dikey, saat yönünün tersine 90° döndürülmüş olarak çiz
 (mantıksal alan 64×128 noktadır). Derleme ve host çizim sınırı testleri donanım
 yönünü doğrulamaz; ilk açılışta panel yönünü ve okunabilirliğini cihaz üzerinde
 kontrol edin.
+
+ST7565R tamponu en fazla 10 Hz hızında gönderilir; görüntü değişmediyse SPI
+aktarımı yapılmaz. Bağlı olmayan GPS ve Bluetooth simgeleri yanıp sönmeye devam
+ettiğinden, bu durumlarda görüntü değiştikçe aktarım yapılır. SPI kaynaklı
+gürültünün azaldığı gerçek cihazda ayrıca doğrulanmalıdır.

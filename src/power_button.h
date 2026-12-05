@@ -16,7 +16,7 @@ class PowerButton {
         if (pressed) {
             if (armed_ && !tracking_) {
                 tracking_ = true;
-                pressMs_ = nowMs;
+                pressMs_ = changedMs_;
                 armed_ = false;
             }
             return false;

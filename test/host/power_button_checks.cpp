@@ -15,6 +15,16 @@ int main() {
     assert(button.update(3210, false));
     assert(!button.update(3250, false));
 
+    PowerButton exactThreeSecondPress;
+    exactThreeSecondPress.update(0, false);
+    exactThreeSecondPress.update(50, false);
+    exactThreeSecondPress.update(100, true);
+    exactThreeSecondPress.update(150, true);
+    exactThreeSecondPress.update(3099, true);
+    exactThreeSecondPress.update(3100, false);
+    assert(!exactThreeSecondPress.update(3149, false));
+    assert(exactThreeSecondPress.update(3150, false));
+
     PowerButton heldAtBoot;
     heldAtBoot.update(0, true);
     heldAtBoot.update(5000, true);

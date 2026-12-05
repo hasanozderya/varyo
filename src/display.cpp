@@ -62,6 +62,7 @@ bool Display::begin() {
     st7565.setContrast(64);
     st7565.clearBuffer();
     st7565.sendBuffer();
+    lastTransferMs_ = millis();
     available_ = true;
     firstFrame_ = true;
     return true;
@@ -101,6 +102,9 @@ void Display::render(const VarioState& s, const GpsState& gps) {
         return;
 
 #if VARIO_DISPLAY_TYPE == DISPLAY_ST7565R_SPI
+    if (millis() - lastTransferMs_ < 100UL)
+        return;
+
     char buf[32];
     const BleLinkState link = SharedState::readLink();
 
@@ -125,16 +129,18 @@ void Display::render(const VarioState& s, const GpsState& gps) {
     st7565.setFont(u8g2_font_6x10_tf);
     st7565.drawStr(46, 34, "m/s");
 
-    st7565.drawFrame(0, 38, 64, 15);
-    snprintf(buf, sizeof(buf), "ALT:%.0fm", s.baroOk ? s.altitudeM : 0.0f);
-    st7565.drawStr(3, 49, s.baroOk ? buf : "ALT:--");
+    st7565.setFont(u8g2_font_10x20_tf);
+    snprintf(buf, sizeof(buf), "%.0f", s.baroOk ? s.altitudeM : 0.0f);
+    st7565.drawStr(0, 56, s.baroOk ? buf : "--");
+    st7565.setFont(u8g2_font_6x10_tf);
+    st7565.drawStr(46, 56, "m");
 
     snprintf(buf, sizeof(buf), "GPS:%.0fm", gps.altitudeValid ? gps.altitudeM : 0.0f);
-    st7565.drawStr(0, 61, gps.altitudeValid ? buf : "GPS:--");
+    st7565.drawStr(0, 71, gps.altitudeValid ? buf : "GPS:--");
     snprintf(buf, sizeof(buf), "SPD:%.1f", gps.motionValid ? gps.speedMps : 0.0f);
-    st7565.drawStr(0, 74, gps.motionValid ? buf : "SPD:--");
+    st7565.drawStr(0, 83, gps.motionValid ? buf : "SPD:--");
     snprintf(buf, sizeof(buf), "HDG:%.0f", gps.motionValid ? gps.courseDeg : 0.0f);
-    st7565.drawStr(0, 87, gps.motionValid ? buf : "HDG:--");
+    st7565.drawStr(0, 95, gps.motionValid ? buf : "HDG:--");
 
     const char* mode = s.flightMode == 1   ? "GND"
                        : s.flightMode == 2 ? "FLY"
@@ -146,10 +152,16 @@ void Display::render(const VarioState& s, const GpsState& gps) {
                                           : "OPEN";
     snprintf(buf, sizeof(buf), "P%.0f/R%.0f", isfinite(s.pitchDeg) ? s.pitchDeg : 0.0f,
              isfinite(s.rollDeg) ? s.rollDeg : 0.0f);
-    st7565.drawStr(0, 102, buf);
+    st7565.drawStr(0, 109, buf);
     snprintf(buf, sizeof(buf), "%s %s", mode, bt);
-    st7565.drawStr(0, 115, buf);
-    st7565.sendBuffer();
+    st7565.drawStr(0, 122, buf);
+    const uint8_t* buffer = st7565.getBufferPtr();
+    if (firstFrame_ || memcmp(buffer, lastBuffer_, sizeof(lastBuffer_)) != 0) {
+        st7565.sendBuffer();
+        lastTransferMs_ = millis();
+        memcpy(lastBuffer_, buffer, sizeof(lastBuffer_));
+        firstFrame_ = false;
+    }
     nextChunk_ = 0;
 #else
     char buf[96];
@@ -265,7 +277,7 @@ void Display::render(const VarioState& s, const GpsState& gps) {
     if (s.baroOk && s.outputReady && isfinite(s.altitudeM)) {
         tft.setTextColor(colorSuccess, bgPanel);
         tft.setTextSize(2);
-        snprintf(buf, sizeof(buf), "ALT: %.0fm", s.altitudeM);
+        snprintf(buf, sizeof(buf), "%.0fm", s.altitudeM);
         if (strcmp(buf, lastAlt_) != 0) {
             tft.fillRect(12, 176, 136, 16, bgPanel);
             tft.setCursor(12, 176);
@@ -279,7 +291,7 @@ void Display::render(const VarioState& s, const GpsState& gps) {
         tft.setTextSize(2);
         tft.fillRect(12, 176, 136, 16, bgPanel);
         tft.setCursor(12, 176);
-        tft.print("ALT: --");
+        tft.print("--");
         tft.fillRect(12, 198, 136, 8, bgPanel);
         lastAlt_[0] = '\0';
     }
