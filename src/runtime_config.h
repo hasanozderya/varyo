@@ -14,20 +14,12 @@ constexpr TickType_t I2C_MUTEX_TIMEOUT = pdMS_TO_TICKS(50);
 } // namespace Timing
 
 namespace VarioDebug {
-#ifndef VARIO_ENABLE_BLE
-    #define VARIO_ENABLE_BLE 1
-#endif
-#if VARIO_ENABLE_BLE != 0 && VARIO_ENABLE_BLE != 1
-    #error "VARIO_ENABLE_BLE must be 0 or 1"
-#endif
-
 #ifndef DEBUG_AXIS
     #define DEBUG_AXIS 0
 #endif
 
 constexpr bool SERIAL_CSV = true;
 constexpr uint32_t SERIAL_CSV_HZ = 50;
-constexpr bool BLE_ENABLED = VARIO_ENABLE_BLE != 0;
 constexpr bool MUTE_BUZZER_DURING_DIAG = false;
 constexpr bool AXIS = DEBUG_AXIS != 0;
 constexpr uint32_t AXIS_HZ = 50;

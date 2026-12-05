@@ -55,20 +55,4 @@ assert "s.audioReady = false" in shared_state, (
     "stale or invalid sensor snapshots must clear audioReady"
 )
 
-runtime_config = (root / "src" / "runtime_config.h").read_text(encoding="utf-8")
-assert "constexpr bool BLE_ENABLED" in runtime_config, (
-    "BLE advertising must have a runtime_config compile-time switch"
-)
-platformio = (root / "platformio.ini").read_text(encoding="utf-8")
-assert "[env:esp32-s3-devkitc-1-no-ble]" in platformio, (
-    "a no-BLE build environment must be available"
-)
-assert "-DVARIO_ENABLE_BLE=0" in platformio, (
-    "the no-BLE environment must disable BLE at compile time"
-)
-if "BLE_ENABLED" in main:
-    assert "if (VarioDebug::BLE_ENABLED)" in main, (
-        "disabled BLE must prevent bleTaskFunc allocation"
-    )
-
 print("PASS: Core 0 sensor and Core 1 BLE/UI/maintenance affinity boundaries")

@@ -7,6 +7,7 @@
 #include "flight_state.h"
 #include "Preferences.h"
 #include "shared_state.h"
+#include "sensor_fusion.h"
 #include "trend_buffer.h"
 #include "tunables.h"
 #include "vario/flight_session_controller.h"
@@ -51,6 +52,168 @@ bool printed(const char* text) {
         if (value == text)
             return true;
     return false;
+}
+
+void runFilterModeChecks() {
+    const auto previousNvs = fakeNvs;
+    fakeNvs.clear();
+    failStorage = false;
+    failReadback = false;
+    DebugLog::init();
+    SharedState::init();
+    TunablesStore::init();
+
+    Reply defaults(R"({"id":8,"cmd":"getSettings"})");
+    const cJSON* defaultFusion = cJSON_GetObjectItemCaseSensitive(defaults.result(), "fusion");
+    const cJSON* defaultBaro = cJSON_GetObjectItemCaseSensitive(defaultFusion, "kfBaroVar");
+    const cJSON* defaultTau = cJSON_GetObjectItemCaseSensitive(defaultFusion, "outputLpfTauS");
+    check(cJSON_IsNumber(defaultBaro) && cJSON_IsNumber(defaultTau) &&
+              fabs(defaultBaro->valuedouble - 0.60) < 1e-6 &&
+              fabs(defaultTau->valuedouble - 0.08) < 1e-6,
+          "fresh device starts in balanced mode");
+    check(Reply(R"({"id":12,"cmd":"setSettings","params":{"fusion":{"qnh":1013.25,"imuEnabled":true,"kfBaroVar":0.45,"outputLpfTauS":0.06},"audio":{"enabled":true,"volume":55,"deadband":0.14,"sinkAlarmEnabled":true,"sinkAlarm":-2.2,"pitchProfile":"balanced","curveType":"logarithmic","periodMin":130}}})")
+              .ok(),
+          "Android full settings payload accepts a filter mode");
+
+    DebugLog::log("Filter: outputTau=0.080s (startup)\n");
+    struct Mode {
+        const char* command;
+        double baro;
+        double tau;
+        const char* expectedLog;
+        const char* expectedTau;
+    };
+    const Mode modes[] = {
+        {R"({"id":1,"cmd":"setSettings","params":{"fusion":{"kfBaroVar":0.45,"outputLpfTauS":0.06}}})", 0.45, 0.06, "KF_BARO_VAR=0.450000", "OUTPUT_LPF_TAU_S=0.060"},
+        {R"({"id":2,"cmd":"setSettings","params":{"fusion":{"kfBaroVar":0.60,"outputLpfTauS":0.08}}})", 0.60, 0.08, "KF_BARO_VAR=0.600000", "OUTPUT_LPF_TAU_S=0.080"},
+        {R"({"id":3,"cmd":"setSettings","params":{"fusion":{"kfBaroVar":1.15,"outputLpfTauS":0.14}}})", 1.15, 0.14, "KF_BARO_VAR=1.150000", "OUTPUT_LPF_TAU_S=0.140"},
+    };
+    for (const auto& mode : modes) {
+        Reply reply(mode.command);
+        check(reply.ok(), "valid filter mode is accepted");
+        Reply log(R"({"id":13,"cmd":"getLog"})");
+        const cJSON* text = cJSON_GetObjectItemCaseSensitive(log.result(), "text");
+        check(log.ok() && cJSON_IsString(text) &&
+                  strstr(text->valuestring, "GUNCEL AYARLAR") &&
+                  strstr(text->valuestring, "KF_ACCEL_VAR=0.160000") &&
+                  strstr(text->valuestring, mode.expectedLog) &&
+                  strstr(text->valuestring, mode.expectedTau),
+              "getLog reports current filter values after mode selection");
+        const char* history = strstr(text->valuestring, "GECMIS LOG");
+        check(history && strstr(history, "Filter: outputTau=0.080s (startup)") &&
+                  strstr(text->valuestring, mode.expectedTau) < history,
+              "getLog separates current filter settings from historical startup values");
+        TunablesStore::init();
+        Reply restoredLog(R"({"id":14,"cmd":"getLog"})");
+        const cJSON* restoredText = cJSON_GetObjectItemCaseSensitive(restoredLog.result(), "text");
+        check(restoredLog.ok() && cJSON_IsString(restoredText) &&
+                  strstr(restoredText->valuestring, mode.expectedLog) &&
+                  strstr(restoredText->valuestring, mode.expectedTau),
+              "getLog reports restored filter values after restart");
+        Reply saved(R"({"id":4,"cmd":"getSettings"})");
+        const cJSON* fusion = cJSON_GetObjectItemCaseSensitive(saved.result(), "fusion");
+        const cJSON* baro = cJSON_GetObjectItemCaseSensitive(fusion, "kfBaroVar");
+        const cJSON* tau = cJSON_GetObjectItemCaseSensitive(fusion, "outputLpfTauS");
+        check(saved.ok() && cJSON_IsNumber(baro) && cJSON_IsNumber(tau) &&
+                  fabs(baro->valuedouble - mode.baro) < 1e-6 &&
+                  fabs(tau->valuedouble - mode.tau) < 1e-6,
+              "selected filter mode survives restart and is reported");
+        VarioOutputFilter filter;
+        filter.update(0.0f, 0.01f, TunablesStore::filterOutputTau(
+                                        TunablesStore::read().fusion.filterMode));
+        const float output = filter.update(1.0f, 0.01f, TunablesStore::filterOutputTau(
+                                                           TunablesStore::read().fusion.filterMode));
+        check(near(output, static_cast<float>(1.0 - exp(-0.01 / mode.tau)), 1e-6f),
+              "selected mode produces the expected output-filter response");
+    }
+    check(Reply(R"({"id":15,"cmd":"setSettings","params":{"fusion":{"qnh":999,"imuEnabled":false},"audio":{"volume":42,"deadband":0.2,"pitchProfile":"treble","periodMin":150}}})").ok(),
+          "runtime settings update succeeds");
+    VarioState state;
+    state.updatedMs = state.baroSampleMs = state.imuSampleMs = millis();
+    state.sampleSequence = 1;
+    state.baroOk = true;
+    state.imuOk = true;
+    state.imuCalibrated = true;
+    state.outputReady = true;
+    SharedState::write(state);
+    Reply currentLog(R"({"id":16,"cmd":"getLog"})");
+    const cJSON* currentText = cJSON_GetObjectItemCaseSensitive(currentLog.result(), "text");
+    check(currentLog.ok() && cJSON_IsString(currentText) &&
+              strstr(currentText->valuestring, "qnh=999.000000") &&
+              strstr(currentText->valuestring, "imuEnabled=0") &&
+              strstr(currentText->valuestring, "volume=42") &&
+              strstr(currentText->valuestring, "deadband=0.200") &&
+              strstr(currentText->valuestring, "pitchProfile=treble") &&
+              strstr(currentText->valuestring, "periodMin=150") &&
+              strstr(currentText->valuestring, "baroOk=1 imuOk=1 imuCalibrated=1") &&
+              strstr(currentText->valuestring, "imuFusionActive=0 outputReady=1"),
+          "getLog reports changed runtime fusion and audio settings");
+    const std::string fullHistory = std::string(4090, 'x') + "TAIL\n";
+    DebugLog::log(fullHistory.c_str());
+    Reply fullLog(R"({"id":18,"cmd":"getLog"})");
+    const cJSON* fullText = cJSON_GetObjectItemCaseSensitive(fullLog.result(), "text");
+    check(fullLog.ok() && cJSON_IsString(fullText) &&
+              strstr(fullText->valuestring, "OUTPUT_LPF_TAU_S=0.140") &&
+              strstr(fullText->valuestring, fullHistory.c_str()),
+          "getLog retains current settings and full available history");
+    check(Reply(R"({"id":17,"cmd":"setSettings","params":{"fusion":{"qnh":1013.25,"imuEnabled":true},"audio":{"volume":55,"deadband":0.14,"pitchProfile":"balanced","periodMin":130}}})").ok(),
+          "restore settings for remaining filter checks");
+    failReadback = true;
+    TunablesStore::init();
+    failReadback = false;
+    check(Reply(modes[1].command).ok(),
+          "balanced selection succeeds after a startup read failure");
+    TunablesStore::init();
+    check(near(TunablesStore::read().fusion.kfBaroVar, 0.60f, 1e-6f),
+          "balanced selection replaces an unreadable saved mode");
+    check(Reply(modes[2].command).ok(), "restore turbulence for rejection checks");
+    check(Reply(R"({"id":5,"cmd":"setSettings","params":{"fusion":{"kfBaroVar":0.45}}})")
+              .error("invalid_settings"),
+          "partial filter mode is rejected");
+    check(Reply(R"({"id":6,"cmd":"setSettings","params":{"fusion":{"kfBaroVar":0.45,"outputLpfTauS":0.14}}})")
+              .error("invalid_settings"),
+          "mismatched filter mode is rejected");
+    check(Reply(R"({"id":6,"cmd":"setSettings","params":{"fusion":{"kfBaroVar":"0.45","outputLpfTauS":0.06}}})")
+              .error("invalid_settings"),
+          "non-numeric filter values are rejected");
+    check(Reply(R"({"id":6,"cmd":"setSettings","params":{"fusion":{"kfBaro":1.15,"kfBaroVar":0.45,"outputLpfTauS":0.06}}})")
+              .ok(),
+          "legacy kfBaro from previous read permits a mode change");
+    check(Reply(modes[2].command).ok(), "restore turbulence for failure checks");
+    Reply before(R"({"id":9,"cmd":"getSettings"})");
+    auto roundTrip = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>(cJSON_CreateObject(), cJSON_Delete);
+    cJSON_AddNumberToObject(roundTrip.get(), "id", 10);
+    cJSON_AddStringToObject(roundTrip.get(), "cmd", "setSettings");
+    cJSON_AddItemToObject(roundTrip.get(), "params", cJSON_Duplicate(before.result(), true));
+    char* payload = cJSON_PrintUnformatted(roundTrip.get());
+    check(payload && Reply(payload).ok(), "filter settings survive full settings round trip");
+    cJSON_free(payload);
+    failWriteKey = "filter_mode";
+    check(Reply(R"({"id":11,"cmd":"setSettings","params":{"fusion":{"qnh":1001,"kfBaroVar":0.45,"outputLpfTauS":0.06},"audio":{"volume":42}}})")
+              .error("settings_save_failed"),
+          "mode storage failure rejects combined update");
+    failWriteKey.clear();
+    TunablesStore::init();
+    check(TunablesStore::read().fusion.qnhHpa == 1013.25f &&
+              TunablesStore::read().audio.volume == 55 &&
+              near(TunablesStore::read().fusion.kfBaroVar, 1.15f, 1e-6f),
+          "mode storage failure rolls back combined update after restart");
+    failStorage = true;
+    check(Reply(modes[0].command).error("settings_save_failed"),
+          "failed mode save is reported");
+    failStorage = false;
+    TunablesStore::init();
+    Reply saved(R"({"id":7,"cmd":"getSettings"})");
+    const cJSON* fusion = cJSON_GetObjectItemCaseSensitive(saved.result(), "fusion");
+    const cJSON* baro = cJSON_GetObjectItemCaseSensitive(fusion, "kfBaroVar");
+    check(cJSON_IsNumber(baro) && fabs(baro->valuedouble - 1.15) < 1e-6,
+          "failed mode save preserves previous mode");
+    fakeNvs["filter_mode"] = {255, 0, 0, 0};
+    TunablesStore::init();
+    check(near(TunablesStore::read().fusion.kfBaroVar, 0.60f, 1e-6f),
+          "invalid saved mode falls back to balanced");
+    fakeNvs = previousNvs;
+    TunablesStore::init();
 }
 
 void runQnhCommandChecks() {
@@ -394,8 +557,8 @@ void runCommandChecks() {
               "trend command limit bounded");
         DebugLog::log("quote \" and newline\n");
         Reply log(R"({"id":28,"cmd":"getLog"})");
-        check(log.ok() && strcmp(cJSON_GetObjectItem(log.result(), "text")->valuestring,
-                                 "quote \" and newline\n") == 0,
+        check(log.ok() && strstr(cJSON_GetObjectItem(log.result(), "text")->valuestring,
+                                 "quote \" and newline\n") != nullptr,
               "production log escapes strings correctly");
     }
     {

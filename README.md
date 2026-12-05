@@ -16,8 +16,8 @@ standard PlatformIO environment; BLE is enabled.
 - Shows flight data on the selected display and produces vario tones and
   recorded audio cues through a MAX98357A I2S amplifier.
 - Provides BLE telemetry, settings, status, and trend history. QNH and audio
-  settings are stored on the device; filter tuning constants are fixed in the
-  firmware.
+  settings and the selected sensor-filter mode are stored on the device;
+  other filter tuning constants are fixed in the firmware.
 - Tracks flight state on the device and supports optional GPS and XCTrack data.
 - Supports BLE Legacy OpenDroneID reception and optional experimental
   broadcasting. Broadcasting is off by default and is not a certification or

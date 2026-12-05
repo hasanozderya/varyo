@@ -160,6 +160,9 @@ void settings(cJSON* out) {
     cJSON_AddNumberToObject(f, "kfA", t.fusion.kfAccelVar);
     cJSON_AddNumberToObject(f, "kfAB", t.fusion.kfAccelBiasVar);
     cJSON_AddNumberToObject(f, "kfBaro", t.fusion.kfBaroVar);
+    cJSON_AddNumberToObject(f, "kfBaroVar", t.fusion.kfBaroVar);
+    cJSON_AddNumberToObject(f, "outputLpfTauS",
+                            TunablesStore::filterOutputTau(t.fusion.filterMode));
     cJSON_AddNumberToObject(f, "qnh", t.fusion.qnhHpa);
     cJSON_AddNumberToObject(f, "kAdapt", t.fusion.kAdaptFactor);
     cJSON_AddBoolToObject(f, "imuEnabled", TunablesStore::imuFusionEnabled());
@@ -393,7 +396,7 @@ String executeBleCommand(const char* jsonLine) {
         cJSON* audio = cJSON_GetObjectItemCaseSensitive(params, "audio");
         if ((!fusion && !audio) ||
             (fusion && (!cJSON_IsObject(fusion) || !fusion->child ||
-                        !allowed(fusion, "|alpha||kfA||kfAB||kfBaro||qnh||kAdapt||imuEnabled|"))) ||
+                        !allowed(fusion, "|alpha||kfA||kfAB||kfBaro||kfBaroVar||outputLpfTauS||qnh||kAdapt||imuEnabled|"))) ||
             (audio && (!cJSON_IsObject(audio) || !audio->child ||
                        !allowed(audio, "|enabled||deadband||climbMax||sinkAlarmEnabled||sinkAlarm|"
                                        "|pitchProfile||curveType||toneMin||toneMax||sinkTone|"
@@ -402,10 +405,29 @@ String executeBleCommand(const char* jsonLine) {
             return fail("invalid_params");
         Tunables t = TunablesStore::read();
         bool imuEnabled = TunablesStore::imuFusionEnabled();
+        const bool hasBaro = cJSON_HasObjectItem(fusion, "kfBaroVar");
+        const bool hasTau = cJSON_HasObjectItem(fusion, "outputLpfTauS");
+        if (hasBaro != hasTau)
+            return fail("invalid_settings");
+        float baro = t.fusion.kfBaroVar;
+        float tau = TunablesStore::filterOutputTau(t.fusion.filterMode);
+        float legacyBaro = t.fusion.kfBaroVar;
+        if (!patchFloat(fusion, "kfBaro", legacyBaro) ||
+            !patchFloat(fusion, "kfBaroVar", baro) ||
+            !patchFloat(fusion, "outputLpfTauS", tau))
+            return fail("invalid_settings");
+        if (hasBaro) {
+            if (!TunablesStore::filterModeFromValues(baro, tau, t.fusion.filterMode))
+                return fail("invalid_settings");
+            if (legacyBaro != t.fusion.kfBaroVar && legacyBaro != baro)
+                return fail("fixed_settings");
+            t.fusion.kfBaroVar = baro;
+        } else {
+            t.fusion.kfBaroVar = legacyBaro;
+        }
         if (!patchFloat(fusion, "alpha", t.fusion.compFilterAlpha) ||
             !patchFloat(fusion, "kfA", t.fusion.kfAccelVar) ||
             !patchFloat(fusion, "kfAB", t.fusion.kfAccelBiasVar) ||
-            !patchFloat(fusion, "kfBaro", t.fusion.kfBaroVar) ||
             !patchFloat(fusion, "qnh", t.fusion.qnhHpa) ||
             !patchFloat(fusion, "kAdapt", t.fusion.kAdaptFactor) ||
             !patchBool(fusion, "imuEnabled", imuEnabled) ||
@@ -433,7 +455,7 @@ String executeBleCommand(const char* jsonLine) {
             return fail("fixed_settings");
         if (!TunablesStore::validFusion(t.fusion) || !TunablesStore::validAudio(t.audio))
             return fail("invalid_settings");
-        if (!TunablesStore::write(t, imuEnabled))
+        if (!TunablesStore::write(t, imuEnabled, hasBaro))
             return fail("settings_save_failed");
         settings(result.get());
     } else if (!strcmp(cmd, "calibrateAltitude")) {
@@ -482,7 +504,65 @@ String executeBleCommand(const char* jsonLine) {
     } else if (!strcmp(cmd, "getLog")) {
         if (!allowed(params, ""))
             return fail("unknown_param");
-        cJSON_AddStringToObject(result.get(), "text", DebugLog::snapshot().c_str());
+        const Tunables active = TunablesStore::read();
+        const VarioState state = SharedState::readFresh(millis());
+        const char* mode = active.fusion.filterMode == FilterMode::Sensitive
+                               ? "sensitive"
+                               : active.fusion.filterMode == FilterMode::Turbulence
+                                     ? "turbulence"
+                                     : "balanced";
+        const char* pitch = active.audio.pitchProfile == PitchProfile::Bass
+                                ? "bass"
+                                : active.audio.pitchProfile == PitchProfile::Treble
+                                      ? "treble"
+                                      : "balanced";
+        const char* curve =
+            active.audio.curveType == ResponseCurve::Linear ? "linear" : "logarithmic";
+        char current[1536];
+        const int length = snprintf(
+            current, sizeof(current),
+            "=== GUNCEL AYARLAR (istek aninda) ===\n"
+            "filterMode=%s COMP_FILTER_ALPHA=%.6f KF_ACCEL_VAR=%.6f "
+            "KF_ACCEL_BIAS_VAR=%.8f KF_BARO_VAR=%.6f KF_ADAPT_FACTOR=%.6f\n"
+            "OUTPUT_LPF_TAU_S=%.3f BARO_PRESSURE_LPF_TAU_S=%.3f "
+            "BARO_REGRESSION_WINDOW_MS=%lu BARO_REGRESSION_MIN_SAMPLES=%u\n"
+            "KF_BIAS_LIMIT_MPS2=%.6f KF_BARO_VAR_FLOOR=%.8f "
+            "USE_BARO_REGRESSION_OUTPUT=%d qnh=%.6f imuEnabled=%d\n"
+            "audio: enabled=%d volume=%d deadband=%.3f climbMax=%.3f "
+            "sinkAlarmEnabled=%d sinkAlarm=%.3f\n"
+            "audio: toneMin=%d toneMax=%d sinkTone=%d strongSink=%.3f hysteresis=%.3f "
+            "periodMin=%d periodMax=%d\n"
+            "audio: weakLift=%d altitudeAlert=%d altitudeLimit=%.3f altitudeMargin=%.3f "
+            "pitchProfile=%s curveType=%s\n"
+            "durum: baroOk=%d imuOk=%d imuCalibrated=%d imuFusionActive=%d "
+            "outputReady=%d imuCalibrationStatus=%u measurementSequence=%lu\n"
+            "\n=== GECMIS LOG (kayit anindaki degerler) ===\n",
+            mode, active.fusion.compFilterAlpha, active.fusion.kfAccelVar,
+            active.fusion.kfAccelBiasVar, active.fusion.kfBaroVar, active.fusion.kAdaptFactor,
+            TunablesStore::filterOutputTau(active.fusion.filterMode),
+            VarioTuning::BARO_PRESSURE_LPF_TAU_S,
+            (unsigned long)VarioTuning::BARO_REGRESSION_WINDOW_MS,
+            (unsigned)VarioTuning::BARO_REGRESSION_MIN_SAMPLES, VarioTuning::KF_BIAS_LIMIT_MPS2,
+            VarioTuning::KF_BARO_VAR_FLOOR, (int)VarioTuning::USE_BARO_REGRESSION_OUTPUT,
+            active.fusion.qnhHpa, (int)TunablesStore::imuFusionEnabled(), (int)active.audio.enabled,
+            active.audio.volume, active.audio.climbDeadbandMps, active.audio.climbMaxMps,
+            (int)active.audio.sinkAlarmEnabled, active.audio.sinkAlarmMps, active.audio.toneMinHz,
+            active.audio.toneMaxHz, active.audio.sinkToneHz, active.audio.strongSinkMps,
+            active.audio.hysteresisMps, active.audio.periodMinMs, active.audio.periodMaxMs,
+            (int)active.audio.weakLift, (int)active.audio.altitudeAlertEnabled,
+            active.audio.altitudeLimitM, active.audio.altitudeWarningMarginM, pitch, curve,
+            (int)state.baroOk, (int)state.imuOk, (int)state.imuCalibrated,
+            (int)state.imuFusionActive, (int)state.outputReady,
+            (unsigned)state.imuCalibrationStatus, (unsigned long)state.sampleSequence);
+        if (length < 0 || (size_t)length >= sizeof(current))
+            return fail("log_snapshot_too_large");
+        const String history = DebugLog::snapshot();
+        String text = current;
+        text += history;
+        if (text.length() != (size_t)length + history.length())
+            return fail("out_of_memory");
+        if (!cJSON_AddStringToObject(result.get(), "text", text.c_str()))
+            return fail("out_of_memory");
     } else if (!strcmp(cmd, "getTrend")) {
         if (!allowed(params, "|since||limit|"))
             return fail("unknown_param");

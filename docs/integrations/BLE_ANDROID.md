@@ -63,6 +63,7 @@ Sayısal değerleri JSON number olarak gönderin, string olarak değil.
 {"id":7,"cmd":"calibrateAltitude","params":{"altitude":975}}
 {"id":8,"cmd":"calibrateImu","params":{"ground":true}}
 {"id":9,"cmd":"getTrend","params":{"since":0,"limit":30}}
+{"id":10,"cmd":"setSettings","params":{"fusion":{"kfBaroVar":0.45,"outputLpfTauS":0.06}}}
 ```
 
 Komut yanıtları aynı `id` değerini taşır:
@@ -82,9 +83,26 @@ sorgulayın.
 
 ### Ayarlar ve kalibrasyon komutları
 
-- `qnh` ve ses grubu ayarları NVS'ye yazılır ve geri okunarak doğrulanır.
-  Filtre katsayıları derleme zamanı sabittir; `imuEnabled` çalışma anında
-  değişir ve yeniden başlatmada varsayılanına döner.
+- `qnh`, ses ayarları ve sensör filtresi modu NVS'ye yazılır ve geri okunarak
+  doğrulanır. `imuEnabled` çalışma anında değişir ve yeniden başlatmada
+  varsayılanına döner; diğer fusion katsayıları derleme zamanı sabittir.
+- Filtre modu `kfBaroVar` ve `outputLpfTauS` ile birlikte seçilir; yalnızca
+  aşağıdaki çiftler kabul edilir. Tek alan veya farklı bir çift
+  `invalid_settings` döndürür. Değişiklik çalışma sırasında uygulanır.
+
+  | Mod | `kfBaroVar` | `outputLpfTauS` (s) |
+  |---|---:|---:|
+  | Hassas | 0.45 | 0.06 |
+  | Dengeli (ilk açılış varsayılanı) | 0.60 | 0.08 |
+  | Türbülans | 1.15 | 0.14 |
+
+  `getSettings` her iki alanı da döndürür; eski `kfBaro` alanı mevcut
+  barometre varyansının uyumluluk amaçlı eşdeğeridir.
+- `getLog` çıktısının başındaki `GUNCEL AYARLAR` bölümü istek anındaki
+  filtre ve ses ayarları ile son sensör durumunu gösterir. `OUTPUT_LPF_TAU_S`
+  ve `KF_BARO_VAR` seçili moddan hesaplanır; `KF_ACCEL_VAR` moddan bağımsızdır.
+  `GECMIS LOG` bölümündeki değerler ise olayın kaydedildiği ana aittir; özellikle
+  başlangıç teşhisindeki filtre değerleri sonradan güncellenmez.
 - `calibrateAltitude` geçerli barometre ölçümü ister ve QNH'yi kaydeder.
   Yeni irtifa referansı uygulama tarafında geçmişi sıfırlamayı gerektirir.
 - `calibrateImu` yalnızca yerde kararlı ölçüm varken kabul edilir. `accepted`

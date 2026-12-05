@@ -4,8 +4,8 @@
 #include <Arduino.h>
 #include <freertos/FreeRTOS.h>
 
-// The fixed filter and audio thresholds come from tuning_defaults.h.
-// Other settings are runtime-adjustable. Reads are protected by a spinlock.
+enum class FilterMode : uint8_t { Sensitive = 0, Balanced = 1, Turbulence = 2 };
+
 struct FusionParams {
     float compFilterAlpha;
     float kfAccelVar;
@@ -13,6 +13,7 @@ struct FusionParams {
     float kfBaroVar;
     float qnhHpa;
     float kAdaptFactor;
+    FilterMode filterMode = FilterMode::Balanced;
 };
 
 enum class PitchProfile : uint8_t { Bass = 0, Balanced = 1, Treble = 2 };
@@ -46,6 +47,9 @@ struct Tunables {
 };
 
 namespace TunablesStore {
+float filterBaroVariance(FilterMode mode);
+float filterOutputTau(FilterMode mode);
+bool filterModeFromValues(float baro, float tau, FilterMode& mode);
 bool validFusion(const FusionParams& f);
 bool validAudio(const AudioParams& a);
 bool fixedTuning(const Tunables& settings);
@@ -54,5 +58,5 @@ Tunables read();
 bool imuFusionEnabled();
 bool setImuFusionEnabled(bool enabled);
 bool write(const Tunables& settings);
-bool write(const Tunables& settings, bool imuEnabled);
+bool write(const Tunables& settings, bool imuEnabled, bool filterSelected = false);
 } // namespace TunablesStore

@@ -17,14 +17,15 @@ referansını alan uygulama kendi irtifa geçmişini yeniden başlatmalıdır.
 Komut alanı, hata yanıtları ve telemetri referans biti
 [BLE rehberinde](integrations/BLE_ANDROID.md) açıklanır.
 
-## Ses ve sabit filtre ayarları
+## Ses ve sensör filtresi ayarları
 
 Ses ayarları `vario/audio_settings` anahtarında saklanır ve yazıldıktan sonra
-geri okuma ile doğrulanır. Filtre/fusion katsayıları derleme zamanı
-`src/tuning_defaults.h` içinde sabittir; BLE'den gönderilseler bile yalnız
-derlenmiş değerlerle aynı olduklarında kabul edilirler. QNH ve ses dışındaki
-filtre katsayıları NVS ayarı değildir. IMU fusion açık/kapalı durumu da
-başlangıçta varsayılanına döner.
+geri okuma ile doğrulanır. Sensör filtresi modu `vario/filter_mode` içinde
+saklanır: Hassas (0.45, 0.06 s), Dengeli (0.60, 0.08 s) veya Türbülans
+(1.15, 0.14 s). İlk açılış varsayılanı Dengeli'dir. Diğer fusion katsayıları
+derleme zamanı `src/tuning_defaults.h` içinde sabittir; BLE'den gönderilseler
+bile yalnız derlenmiş değerlerle aynı olduklarında kabul edilirler. IMU fusion
+açık/kapalı durumu başlangıçta varsayılanına döner.
 
 ## İvmeölçer offset ve scale
 

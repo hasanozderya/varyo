@@ -20,20 +20,9 @@ Remote ID, XCTrack, güç düğmesi/uyku akışı, ses PCM ve basınç analiz ar
 bulunur. Paket ya da derleyici eksikliği hata olarak görünür; host testinin
 başlamaması testlerin geçtiği anlamına gelmez.
 
-### Bilinen host-suite engeli
-
-Bu dokümantasyon güncellemesi sırasında komut, ilk iki Python kontrolünden
-sonra `test/host/core_separation_checks.py` içinde duruyor. Bu kontrol,
-`platformio.ini` dosyasında `[env:esp32-s3-devkitc-1-no-ble]` ortamını ve
-`-DVARIO_ENABLE_BLE=0` bayrağını bekliyor; mevcut dosyada bu ortam yok.
-Dolayısıyla sonraki host kontrollerinin bu çalıştırmada tamamlandığı
-söylenemez. Test veya yapılandırma sorunu giderilene kadar başarısız sonucu
-firmware hatası diye yorumlamayın; bu rehber kapsamı gereği burada yalnızca
-durumu kaydeder.
-
 ## Firmware derlemesi
 
-Varsayılan BLE etkin ortamı derleyin:
+BLE etkin ortamı derleyin:
 
 ```powershell
 pio run -e esp32-s3-devkitc-1

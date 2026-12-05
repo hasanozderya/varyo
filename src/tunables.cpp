@@ -11,6 +11,35 @@
 #include <atomic>
 #include <string.h>
 
+float TunablesStore::filterBaroVariance(FilterMode mode) {
+    switch (mode) {
+    case FilterMode::Sensitive: return 0.45f;
+    case FilterMode::Turbulence: return 1.15f;
+    case FilterMode::Balanced: return VarioTuning::KF_BARO_VAR;
+    }
+    return NAN;
+}
+
+float TunablesStore::filterOutputTau(FilterMode mode) {
+    switch (mode) {
+    case FilterMode::Sensitive: return 0.06f;
+    case FilterMode::Turbulence: return 0.14f;
+    case FilterMode::Balanced: return VarioTuning::OUTPUT_LPF_TAU_S;
+    }
+    return NAN;
+}
+
+bool TunablesStore::filterModeFromValues(float baro, float tau, FilterMode& mode) {
+    for (FilterMode candidate : {FilterMode::Sensitive, FilterMode::Balanced,
+                                 FilterMode::Turbulence}) {
+        if (baro == filterBaroVariance(candidate) && tau == filterOutputTau(candidate)) {
+            mode = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool TunablesStore::validFusion(const FusionParams& f) {
     return isfinite(f.compFilterAlpha) && f.compFilterAlpha >= 0 && f.compFilterAlpha < 1 &&
            isfinite(f.kfAccelVar) && f.kfAccelVar > 0 && f.kfAccelVar <= 1000 &&
@@ -48,7 +77,7 @@ bool TunablesStore::fixedTuning(const Tunables& t) {
     return t.fusion.compFilterAlpha == VarioTuning::COMP_FILTER_ALPHA &&
            t.fusion.kfAccelVar == VarioTuning::KF_ACCEL_VAR &&
            t.fusion.kfAccelBiasVar == VarioTuning::KF_ACCEL_BIAS_VAR &&
-           t.fusion.kfBaroVar == VarioTuning::KF_BARO_VAR &&
+           t.fusion.kfBaroVar == filterBaroVariance(t.fusion.filterMode) &&
            t.fusion.kAdaptFactor == VarioTuning::KF_ADAPT_FACTOR;
 }
 
@@ -56,11 +85,13 @@ namespace {
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 SemaphoreHandle_t writer = nullptr;
 std::atomic<bool> imuFusionEnabled_{true};
+std::atomic<bool> filterRecordVerified_{true};
 Tunables current;
 
 constexpr const char* QNH_NAMESPACE = "vario";
 constexpr const char* QNH_KEY = "qnh";
 constexpr const char* AUDIO_KEY = "audio_settings";
+constexpr const char* FILTER_KEY = "filter_mode";
 constexpr uint32_t AUDIO_RECORD_VERSION = 1;
 
 struct AudioNvsRecord {
@@ -145,10 +176,25 @@ void publish(const Tunables& value) {
     current = value;
     portEXIT_CRITICAL(&mux);
 }
+
+bool saveFilterMode(FilterMode mode) {
+    const uint32_t value = static_cast<uint32_t>(mode);
+    uint32_t verified = UINT32_MAX;
+    Preferences prefs;
+    const bool opened = prefs.begin(QNH_NAMESPACE, false);
+    const bool saved = opened && prefs.putBytes(FILTER_KEY, &value, sizeof(value)) == sizeof(value) &&
+                       prefs.getBytesLength(FILTER_KEY) == sizeof(verified) &&
+                       prefs.getBytes(FILTER_KEY, &verified, sizeof(verified)) == sizeof(verified) &&
+                       verified == value;
+    if (opened)
+        prefs.end();
+    return saved;
+}
 } // namespace
 
 void TunablesStore::init() {
     imuFusionEnabled_ = true;
+    filterRecordVerified_ = true;
     if (!writer)
         writer = xSemaphoreCreateMutex();
     configASSERT(writer);
@@ -177,6 +223,24 @@ void TunablesStore::init() {
     defaults.audio.pitchProfile = PitchProfile::Balanced;
     defaults.audio.curveType = ResponseCurve::Logarithmic;
     Preferences prefs;
+    if (prefs.begin(QNH_NAMESPACE, true)) {
+        if (prefs.isKey(FILTER_KEY)) {
+            uint32_t saved = UINT32_MAX;
+            if (prefs.getBytesLength(FILTER_KEY) == sizeof(saved) &&
+                prefs.getBytes(FILTER_KEY, &saved, sizeof(saved)) == sizeof(saved) &&
+                saved <= static_cast<uint32_t>(FilterMode::Turbulence)) {
+                defaults.fusion.filterMode = static_cast<FilterMode>(saved);
+                defaults.fusion.kfBaroVar = filterBaroVariance(defaults.fusion.filterMode);
+            } else {
+                filterRecordVerified_ = false;
+                DebugLog::log("Filter: invalid or unreadable NVS record; using balanced mode\n");
+            }
+        }
+        prefs.end();
+    } else {
+        filterRecordVerified_ = false;
+        DebugLog::log("Filter: NVS namespace missing or unavailable; using balanced mode\n");
+    }
     if (prefs.begin(QNH_NAMESPACE, true)) {
         if (prefs.isKey(QNH_KEY)) {
             float savedQnh = 0;
@@ -231,14 +295,15 @@ bool TunablesStore::write(const Tunables& settings) {
     return write(settings, imuFusionEnabled_.load());
 }
 
-bool TunablesStore::write(const Tunables& settings, bool imuEnabled) {
+bool TunablesStore::write(const Tunables& settings, bool imuEnabled, bool filterSelected) {
     if (!fixedTuning(settings) || !validFusion(settings.fusion) || !validAudio(settings.audio))
         return false;
     if (!writer || xSemaphoreTake(writer, pdMS_TO_TICKS(1000)) != pdTRUE) {
         DebugLog::log("QNH: settings writer unavailable\n");
         return false;
     }
-    const float previousQnh = read().fusion.qnhHpa;
+    const Tunables previous = read();
+    const float previousQnh = previous.fusion.qnhHpa;
     const bool qnhChanged = settings.fusion.qnhHpa != previousQnh;
     if (qnhChanged) {
         Preferences prefs;
@@ -303,6 +368,45 @@ bool TunablesStore::write(const Tunables& settings, bool imuEnabled) {
             return false;
         }
     }
+    const bool saveFilter = settings.fusion.filterMode != previous.fusion.filterMode ||
+                            (filterSelected && !filterRecordVerified_);
+    if (saveFilter && !saveFilterMode(settings.fusion.filterMode)) {
+        filterRecordVerified_ = false;
+        if (!saveFilterMode(previous.fusion.filterMode))
+            DebugLog::log("Filter: rollback verification failed\n");
+        if (qnhChanged) {
+            Preferences rollback;
+            float verified = 0;
+            const bool opened = rollback.begin(QNH_NAMESPACE, false);
+            const bool saved = opened &&
+                rollback.putBytes(QNH_KEY, &previousQnh, sizeof(previousQnh)) == sizeof(previousQnh) &&
+                rollback.getBytesLength(QNH_KEY) == sizeof(verified) &&
+                rollback.getBytes(QNH_KEY, &verified, sizeof(verified)) == sizeof(verified) &&
+                verified == previousQnh;
+            if (opened)
+                rollback.end();
+            if (!saved)
+                DebugLog::log("Settings: QNH rollback verification failed\n");
+        }
+        const AudioNvsRecord oldAudio = encodeAudio(previous.audio);
+        Preferences rollback;
+        AudioNvsRecord verified{};
+        const bool opened = rollback.begin(QNH_NAMESPACE, false);
+        const bool saved = opened &&
+            rollback.putBytes(AUDIO_KEY, &oldAudio, sizeof(oldAudio)) == sizeof(oldAudio) &&
+            rollback.getBytesLength(AUDIO_KEY) == sizeof(verified) &&
+            rollback.getBytes(AUDIO_KEY, &verified, sizeof(verified)) == sizeof(verified) &&
+            memcmp(&oldAudio, &verified, sizeof(verified)) == 0;
+        if (opened)
+            rollback.end();
+        if (!saved)
+            DebugLog::log("Settings: audio rollback verification failed\n");
+        xSemaphoreGive(writer);
+        DebugLog::log("Filter: NVS write or verification failed\n");
+        return false;
+    }
+    if (saveFilter)
+        filterRecordVerified_ = true;
     publish(settings);
     imuFusionEnabled_ = imuEnabled;
     xSemaphoreGive(writer);

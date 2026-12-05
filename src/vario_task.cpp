@@ -55,7 +55,8 @@ void logStartupDiagnostics(SensorSupervisor& sensors) {
                    active.fusion.kfAccelBiasVar, active.fusion.kfBaroVar,
                    active.fusion.kAdaptFactor);
     DebugLog::logf("Filter: pressureTau=%.3fs outputTau=%.3fs regression=%lums\n",
-                   VarioTuning::BARO_PRESSURE_LPF_TAU_S, VarioTuning::OUTPUT_LPF_TAU_S,
+                   VarioTuning::BARO_PRESSURE_LPF_TAU_S,
+                   TunablesStore::filterOutputTau(active.fusion.filterMode),
                    (unsigned long)VarioTuning::BARO_REGRESSION_WINDOW_MS);
     DebugLog::logf("Diag buzzer mute: %s\n",
                    VarioDebug::MUTE_BUZZER_DURING_DIAG ? "EVET" : "HAYIR");

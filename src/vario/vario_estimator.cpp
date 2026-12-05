@@ -224,7 +224,8 @@ VarioEstimate VarioEstimator::update(Barometer& barometer, Imu& imu, bool barome
         outputVario = 0.0f;
     const float flightDetectionVario = outputVario;
     if (outputReady) {
-        outputVario = outputFilter_.update(outputVario, dt, VarioTuning::OUTPUT_LPF_TAU_S);
+        outputVario = outputFilter_.update(outputVario, dt,
+                                          TunablesStore::filterOutputTau(tunables.fusion.filterMode));
     } else {
         outputFilter_.reset();
     }

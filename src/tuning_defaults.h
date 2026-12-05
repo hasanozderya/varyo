@@ -2,7 +2,8 @@
 
 #include <stdint.h>
 
-// These tuning values are fixed at build time.
+// Most tuning values are fixed at build time; KF_BARO_VAR and OUTPUT_LPF_TAU_S
+// are the balanced-mode defaults.
 namespace VarioTuning {
 constexpr float OUTPUT_LPF_TAU_S = 0.08f;           // 0.14 -> 0.08: Ses geçişini yumuşatır, lag eklemez
 constexpr float COMP_FILTER_ALPHA = 0.980f;         // Yönelim (tilt) dönüşlerinde dengeli

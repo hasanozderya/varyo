@@ -6,6 +6,7 @@
 extern bool failStorage;
 extern bool failReadback;
 extern std::map<std::string, std::vector<uint8_t>> fakeNvs;
+inline std::string failWriteKey;
 class Preferences {
 public:
     bool begin(const char*, bool) { return true; }
@@ -19,7 +20,7 @@ public:
         memcpy(dst, value.data(), size); return size;
     }
     size_t putBytes(const char* key, const void* src, size_t size) {
-        if (failStorage) return 0;
+        if (failStorage || failWriteKey == key) return 0;
         const auto* p = static_cast<const uint8_t*>(src);
         fakeNvs[key] = std::vector<uint8_t>(p, p+size); return size;
     }

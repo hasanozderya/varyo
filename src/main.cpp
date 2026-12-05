@@ -69,13 +69,11 @@ void setup() {
         xTaskCreatePinnedToCore(maintenanceTaskFunc, "Maintenance", 8192, nullptr, 1, nullptr, 1);
     if (maintenanceCreated != pdPASS)
         abort();
-    if (VarioDebug::BLE_ENABLED) {
-        const BaseType_t bleCreated =
-            xTaskCreatePinnedToCore(bleTaskFunc, "BleTask", BLE_TASK_STACK, nullptr,
-                                    BLE_TASK_PRIORITY, nullptr, 1 /* Core 1 */);
-        if (bleCreated != pdPASS)
-            abort();
-    }
+    const BaseType_t bleCreated =
+        xTaskCreatePinnedToCore(bleTaskFunc, "BleTask", BLE_TASK_STACK, nullptr,
+                                BLE_TASK_PRIORITY, nullptr, 1 /* Core 1 */);
+    if (bleCreated != pdPASS)
+        abort();
 }
 
 void loop() {

@@ -10,7 +10,7 @@ parçası değildir.
 | Alan | Firmware | Telefon uygulaması |
 |---|---|---|
 | Basınç, IMU ve vario | Ölçer, füzyon yapar, veri güncelliğini bildirir | Telemetriyi görüntüler |
-| Ayarlar | QNH ve ses ayarlarını doğrular ve saklar; sabit filtre katsayılarını değiştirmez | BLE komutu gönderir, sonucu ve ayarları tekrar okur |
+| Ayarlar | QNH, ses ve sensör filtresi modunu doğrular ve saklar; diğer sabit filtre katsayılarını değiştirmez | BLE komutu gönderir, sonucu ve ayarları tekrar okur |
 | GPS | Derlemede etkinse fix, konum, hareket ve zaman bilgisi sağlar | Cihaz veya telefon konum kaynağını seçer |
 | Uçuş durumu | Başlangıç/bitiş durumunu ve süreyi takip eder | Kalıcı uçuş ve IGC kayıtlarını oluşturur |
 | Hava sahası ve iniş yardımı | Harita, hava sahası veritabanı veya hedef yaklaşma hesabı sağlamaz | Uygulama özelliği olarak sunabilir |

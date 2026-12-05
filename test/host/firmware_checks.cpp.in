@@ -61,6 +61,7 @@ void runStabilityChecks();
 void runCommandChecks();
 void runFixedTuningChecks();
 void runQnhCommandChecks();
+void runFilterModeChecks();
 void runRemoteIdChecks();
 void check(bool condition, const char* message) {
     ++checks;
@@ -77,6 +78,11 @@ void tick(Buzzer& b, float v, const AudioParams& a, uint32_t ms = 10, bool valid
     b.update(v, a, valid);
 }
 int main() {
+    if (getenv("VARIO_FILTER_MODE_CHECKS")) {
+        runFilterModeChecks();
+        printf("PASS: filter mode checks\n");
+        return 0;
+    }
     if (getenv("VARIO_QNH_CHECKS")) {
         runQnhCommandChecks();
         printf("PASS: QNH BLE command persistence checks\n");
@@ -87,6 +93,7 @@ int main() {
         printf("PASS: fixed tuning checks\n");
         return 0;
     }
+    runFilterModeChecks();
     check(!VarioEstimator::canUseImuAcceleration(true, false, true, false),
           "uncalibrated IMU cannot publish or integrate gravity residual");
     check(!VarioEstimator::canUseImuAcceleration(false, true, true, false),
