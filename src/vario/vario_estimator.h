@@ -62,7 +62,10 @@ class VarioEstimator {
     }
     static bool canEnableVarioAudio(bool outputReady, bool imuHealthy, bool imuStartupReady,
                                     bool imuEnabled = true) {
-        return outputReady && (!imuEnabled || !imuHealthy || imuStartupReady);
+        (void)imuHealthy;
+        (void)imuStartupReady;
+        (void)imuEnabled;
+        return outputReady;
     }
     static bool canContinueImuFusion(bool fusionActive, bool startupReady, bool calibrated,
                                      bool temperatureValid, bool calibrating, bool imuHealthy,

@@ -22,7 +22,7 @@
 #endif
 
 struct ImuFusionConfig {
-    float startupDurationS = 0.70f;
+    float startupDurationS = 1.0f;
     float startupAccelToleranceG = 0.08f;
     float startupDirectionToleranceG = 0.06f;
     float startupGyroToleranceRadS = 0.08f;
@@ -116,6 +116,7 @@ class ImuFusion {
     uint32_t calibrationSamples_ = 0;
     float accelSumG_[3] = {};
     float gyroSumRadS_[3] = {};
+    float gyroSumSqRadS_[3] = {};
     float gyroBiasRadS_[3] = {};
     float gravityBaselineMps2_ = 0;
     float activeProportionalGain_ = 0;

@@ -45,13 +45,22 @@ Kalibrasyon sırasında cihazı oynatmayın ve uçuşta başlatmayın.
 
 Başarılı işlem sensör tipine göre ayrı `imu_cal/sensor_<type>` kaydına yalnızca
 üç eksenli gyro bias'ını ve ölçüm sıcaklığını yazar. V5 kayıt biçimi
-kullanılır; önceki V4 kayıtları da okunabilir. Kaydedilen sıcaklıktan 10°C'den
-fazla sapma kalibrasyonun kullanımını geçersiz kılar. Geçerli zemin
-kalibrasyonu yoksa IMU füzyonu devreye girmez ve barometrik yedek kullanılır.
+kullanılır; önceki V4 kayıtları da okunabilir. Sıcaklık farkı kontrolü
+hesaplanır, ancak mevcut füzyon yolu kayıt bulunmasını veya sıcaklık farkının
+10°C altında olmasını şart koşmaz.
 
-Açılıştaki yönelim, kütleçekimi tabanı ve gyro residual hesabı hareket etmeyen
-örneklerden her başlatmada yeniden yapılır ve RAM'de kalır. Kalıcı gyro
-kalibrasyonu ile karıştırılmamalıdır. Açılışta seçili olmayan bilinen IMU
+Açılışta kayıtlı gyro bias uygulanır. Bir saniyelik sakin IMU penceresi,
+gyro vektörünün standart sapması ve ortalama büyüklüğü 1,5 °/s altında,
+ivme normu ve yönü kararlıysa yönelimi, kütleçekimi tabanını ve gyro residual
+bias'ını hesaplar. Örnek sayısı da yeterli olmalıdır. Bu değerler RAM'de kalır.
+Hareketli veya yetersiz örnekler kalibrasyon için kabul edilmez; hazır
+barometrik vario ve sesi IMU'yu beklemez. IMU daha sonra sakinleşirse füzyon
+ayrıca iki saniyelik yerleşme süresi ve barometre hazırlığından sonra devreye
+girer. Bu kontroller tüm hareket türlerini ayırt etmeyi garanti etmez.
+
+Kalman ivme bias sınırı büyük bir yönelim veya kalibrasyon hatasını
+düzelteceğini ya da belirli sürede yakınsayacağını garanti etmez.
+Açılışta seçili olmayan bilinen IMU
 tiplerinin eski kalibrasyon kayıtları temizlenir; seçili sensörün kaydı ve
 IMU kalibrasyon alanı dışındaki NVS ayarları korunur.
 

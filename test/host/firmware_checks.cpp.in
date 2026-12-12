@@ -93,6 +93,10 @@ int main() {
         printf("PASS: fixed tuning checks\n");
         return 0;
     }
+    check(VarioEstimator::canEnableVarioAudio(true, true, false),
+          "barometer audio remains available during a moving IMU startup");
+    check(!VarioEstimator::canEnableVarioAudio(false, true, false),
+          "barometer audio remains muted until output is ready");
     runFilterModeChecks();
     check(!VarioEstimator::canUseImuAcceleration(true, false, true, false),
           "uncalibrated IMU cannot publish or integrate gravity residual");
@@ -114,8 +118,6 @@ int main() {
           "IMU startup calibration blocks fusion");
     check(VarioEstimator::canUseImuFusion(true, true, true, false, true),
           "completed IMU startup calibration permits fusion");
-    check(!VarioEstimator::canEnableVarioAudio(true, true, false),
-          "audio stays muted while a healthy IMU finishes startup calibration");
     check(VarioEstimator::canEnableVarioAudio(true, false, false),
           "barometer audio fallback remains available when IMU is missing");
     check(VarioEstimator::canEnableVarioAudio(true, true, true),

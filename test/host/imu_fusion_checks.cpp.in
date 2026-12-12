@@ -1,4 +1,5 @@
 #include "imus/ImuFusion.h"
+#include "vario/vario_estimator.h"
 
 #include <cmath>
 #include <cstdio>
@@ -26,7 +27,7 @@ static ImuFusionConfig identityCalibrationConfig() {
 
 static void finishStartup(ImuFusion& fusion) {
     for (int i = 0; i < 181; ++i)
-        fusion.update(0, 0, 1, .02f, -.03f, .01f, .01f);
+        fusion.update(0, 0, 1, .01f, -.015f, .005f, .01f);
     check(fusion.ready(), "standalone tilt case completes startup calibration");
 }
 
@@ -35,7 +36,7 @@ static void checkStaticTilt(float axG, float ayG, float expectedPitchRad, float 
     ImuFusion fusion(identityCalibrationConfig());
     finishStartup(fusion);
     for (int i = 0; i < 500; ++i)
-        fusion.update(axG, ayG, 1.0f / std::sqrt(2.0f), .02f, -.03f, .01f, .01f);
+        fusion.update(axG, ayG, 1.0f / std::sqrt(2.0f), .01f, -.015f, .005f, .01f);
     check(std::fabs(fusion.worldAccelMps2()) < .05f &&
               near(fusion.pitchRad(), expectedPitchRad, .03f) &&
               near(fusion.rollRad(), expectedRollRad, .03f),
@@ -73,8 +74,50 @@ static void checkSixFaceCalibration() {
 }
 
 int main() {
+    check(VarioEstimator::canEnableVarioAudio(true, true, false),
+          "barometer audio remains available during a moving IMU startup");
+    check(!VarioEstimator::canEnableVarioAudio(false, true, false),
+          "barometer audio remains muted until output is ready");
     checkSixFaceCalibration();
-    constexpr float PI = 3.14159265358979323846f;
+    {
+        ImuFusion noisy(identityCalibrationConfig());
+        for (int i = 0; i < 100; ++i)
+            noisy.update(0, 0, 1, i % 2 ? .03f : -.03f, 0, 0, .01f);
+        check(!noisy.ready(), "gyro deviation above 1.5 degrees/s cannot teach a startup bias");
+        for (int i = 0; i < 100; ++i)
+            noisy.update(0, 0, 1, .01f, 0, 0, .01f);
+        check(noisy.ready() && near(noisy.startupResidualGyroBiasRadS()[1], .01f, .0005f),
+              "a later quiet window learns the residual bias without the moving samples");
+    }
+    {
+        ImuFusion quiet(identityCalibrationConfig());
+        for (int i = 0; i < 99; ++i)
+            check(!quiet.update(0, 0, 1, 0, 0, 0, .01f),
+                  "startup requires a full one-second quiet window");
+        check(quiet.update(0, 0, 1, 0, 0, 0, .01f),
+              "one-second quiet window initializes startup");
+    }
+    {
+        ImuFusion below(identityCalibrationConfig());
+        ImuFusion above(identityCalibrationConfig());
+        ImuFusion rotating(identityCalibrationConfig());
+        for (int i = 0; i < 100; ++i) {
+            const float sign = i % 2 ? 1.0f : -1.0f;
+            below.update(0, 0, 1, sign * .0260f, 0, 0, .01f);
+            above.update(0, 0, 1, sign * .0263f, 0, 0, .01f);
+            rotating.update(0, 0, 1, .03f, 0, 0, .01f);
+        }
+        check(below.ready() && !above.ready(),
+              "gyro standard deviation is compared with the 1.5 degrees/s threshold");
+        check(!rotating.ready(), "steady rotation cannot be learned as a gyro bias");
+    }
+    {
+        ImuFusion sparse(identityCalibrationConfig());
+        for (int i = 0; i < 10; ++i)
+            sparse.update(0, 0, 1, 0, 0, 0, .1f);
+        check(!sparse.ready(), "a one-second window with too few IMU samples is rejected");
+    }
+    constexpr float pi = 3.14159265358979323846f;
     ImuFusionConfig config = identityCalibrationConfig();
     config.startupDurationS = 1.8f;
     config.lowpassCutoffHz = 15.0f;
@@ -82,22 +125,22 @@ int main() {
     ImuFusion fusion(config);
 
     for (int i = 0; i < 100; ++i)
-        check(!fusion.update(0, 0, 1, .02f, -.03f, .01f, .01f),
+        check(!fusion.update(0, 0, 1, .01f, -.015f, .005f, .01f),
               "startup calibration needs a complete stationary window");
     for (int i = 0; i < 5; ++i)
-        check(!fusion.update(0.5f, 0, 1, .02f, -.03f, .01f, .01f),
+        check(!fusion.update(0.5f, 0, 1, .01f, -.015f, .005f, .01f),
               "motion restarts startup calibration");
     for (int i = 0; i < 179; ++i)
-        check(!fusion.update(0, 0, 1, .02f, -.03f, .01f, .01f),
+        check(!fusion.update(0, 0, 1, .01f, -.015f, .005f, .01f),
               "motion restarts the full stationary window");
-    check(fusion.update(0, 0, 1, .02f, -.03f, .01f, .01f),
+    check(fusion.update(0, 0, 1, .01f, -.015f, .005f, .01f),
           "completed stationary window becomes ready");
-    check(fusion.update(0, 0, 1, .02f, -.03f, .01f, .01f),
+    check(fusion.update(0, 0, 1, .01f, -.015f, .005f, .01f),
           "update reports the persistent ready state");
     check(fusion.ready(), "startup calibration completes");
-    check(near(fusion.startupResidualGyroBiasRadS()[0], .03f, .0005f) &&
-              near(fusion.startupResidualGyroBiasRadS()[1], .02f, .0005f) &&
-              near(fusion.startupResidualGyroBiasRadS()[2], -.01f, .0005f),
+    check(near(fusion.startupResidualGyroBiasRadS()[0], .015f, .0005f) &&
+              near(fusion.startupResidualGyroBiasRadS()[1], .01f, .0005f) &&
+              near(fusion.startupResidualGyroBiasRadS()[2], -.005f, .0005f),
           "startup gyro bias follows corrected gyro-axis signs");
     check(near(fusion.gravityBaselineMps2(), 9.80665f, .001f),
           "gravity baseline is measured in m/s2");
@@ -131,28 +174,28 @@ int main() {
               near(highAccelStartup.gravityBaselineMps2(), 0, .0001f),
           "sustained 2 g startup samples remain unready without setting gravity baseline");
 
-    ImuFusionSample filteredStep = fusion.updateSample(0, 0, 1.05f, .02f, -.03f, .01f, .01f);
+    ImuFusionSample filteredStep = fusion.updateSample(0, 0, 1.05f, .01f, -.015f, .005f, .01f);
     check(filteredStep.rawWorldAccelMps2 > .45f &&
               filteredStep.worldAccelMps2 > .55f * filteredStep.rawWorldAccelMps2 &&
               filteredStep.worldAccelMps2 < .70f * filteredStep.rawWorldAccelMps2,
           "15 Hz LPF shapes the first vertical acceleration step at 100 Hz");
 
-    const float s = std::sin(45.0f * PI / 180.0f);
-    const float c = std::cos(45.0f * PI / 180.0f);
+    const float s = std::sin(45.0f * pi / 180.0f);
+    const float c = std::cos(45.0f * pi / 180.0f);
     for (int i = 0; i < 500; ++i)
-        fusion.update(s, 0, c, .02f, -.03f, .01f, .01f);
+        fusion.update(s, 0, c, .01f, -.015f, .005f, .01f);
     check(std::fabs(fusion.worldAccelMps2()) < .05f,
           "45 degree static tilt produces no sustained world-Z acceleration");
-    check(near(fusion.rollRad(), -45.0f * PI / 180.0f, .03f),
+    check(near(fusion.rollRad(), -45.0f * pi / 180.0f, .03f),
           "Mahony converges to the mapped static roll");
 
-    checkStaticTilt(s, 0, 0, -45.0f * PI / 180.0f, "positive sensor X rotates roll independently");
-    checkStaticTilt(-s, 0, 0, 45.0f * PI / 180.0f, "negative sensor X rotates roll independently");
-    checkStaticTilt(0, s, 45.0f * PI / 180.0f, 0, "positive sensor Y rotates pitch independently");
-    checkStaticTilt(0, -s, -45.0f * PI / 180.0f, 0, "negative sensor Y rotates pitch independently");
+    checkStaticTilt(s, 0, 0, -45.0f * pi / 180.0f, "positive sensor X rotates roll independently");
+    checkStaticTilt(-s, 0, 0, 45.0f * pi / 180.0f, "negative sensor X rotates roll independently");
+    checkStaticTilt(0, s, 45.0f * pi / 180.0f, 0, "positive sensor Y rotates pitch independently");
+    checkStaticTilt(0, -s, -45.0f * pi / 180.0f, 0, "negative sensor Y rotates pitch independently");
 
     const float beforeRoll = fusion.rollRad();
-    ImuFusionSample highG = fusion.updateSample(0.8f, 0, 1.4f, .02f, -.03f, .01f, .01f);
+    ImuFusionSample highG = fusion.updateSample(0.8f, 0, 1.4f, .01f, -.015f, .005f, .01f);
     check(highG.accelerometerCorrectionActive == false && near(highG.proportionalGain, 0, .0001f),
           "high-g maneuver disables accelerometer correction");
     check(std::fabs(fusion.rollRad() - beforeRoll) < .02f,

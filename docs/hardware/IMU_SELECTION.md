@@ -82,15 +82,18 @@ değiştirilirse önceki sensöre dönüldüğünde yeniden yer kalibrasyonu ger
 İvme normu kalibrasyon örneklerini doğrulamak için kullanılır;
 norm sapması kalıcı kayda yazılmaz. Yeni sürüm v5 kaydı yalnızca gyro bias'ları
 ve sıcaklığı içerir. Önceki v4 kayıtları da okunur; eski ivme norm sapması yok
-sayılır. Sensör değişince yalnız o sensörün kaydı yüklenir. Geçerli zemin
-kalibrasyonu yoksa IMU fusion kullanılmaz ve barometrik vario yedek olarak
-çalışır.
+sayılır. Sensör değişince yalnız o sensörün kaydı yüklenir. Geçerli kayıt
+yoksa gyro düzeltmesi sıfırdan başlar; IMU başlangıcı hazır olana kadar
+barometrik vario kullanılır.
 
 Sıcaklık her IMU okumasında ölçülür; sıcaklığa bağlı bias kompanzasyonu
-yapılmaz. Kaydedilen kalibrasyon sıcaklığından 10°C'den fazla sapma, kalibrasyon
-geçerliliğini düşürür. Açılışta ayrıca sabit ve sakin örneklerden yönelim,
-kütleçekimi tabanı ve gyro residual'ı yeniden hesaplanır; bu başlangıç
-kalibrasyonu yalnızca RAM'de tutulur ve her açılışta tekrarlanır.
+yapılmaz. Kaydedilen kalibrasyon sıcaklığından 10°C'den fazla sapma sıcaklık
+kontrolünü geçersiz kılar, ancak mevcut füzyon yolunu tek başına kapatmaz.
+Açılışta bir saniyelik sakin örneklerden yönelim, kütleçekimi tabanı ve gyro
+residual'ı hesaplanır; hareket varsa barometre hazır olduğunda vario ve sesi
+çalışır, IMU ise sakin örnekleri bekler. Başlangıç kalibrasyonu yalnızca
+RAM'de tutulur ve her açılışta tekrarlanır. Ayrıntılar
+[kalibrasyon rehberindedir](../CALIBRATION.md).
 
 BMI270 açılışta Bosch yapılandırma dosyasına ihtiyaç duyduğu için PlatformIO,
 bu dosyayı içeren SparkFun BMI270 Arduino paketini bağımlılık olarak indirir.

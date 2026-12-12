@@ -5,6 +5,7 @@
 namespace {
 constexpr float G_MPS2 = 9.80665f;
 constexpr float PI = 3.14159265358979323846f;
+constexpr float STARTUP_GYRO_LIMIT_RAD_S = 1.5f * PI / 180.0f;
 
 float magnitude3(float x, float y, float z) {
     return sqrtf(x * x + y * y + z * z);
@@ -31,6 +32,7 @@ void ImuFusion::resetCalibration() {
     for (unsigned i = 0; i < 3; ++i) {
         accelSumG_[i] = 0;
         gyroSumRadS_[i] = 0;
+        gyroSumSqRadS_[i] = 0;
         gyroBiasRadS_[i] = 0;
     }
     gravityBaselineMps2_ = 0;
@@ -97,12 +99,31 @@ bool ImuFusion::collectStartupSample(const ImuFusionAxes& axes, float dt) {
     gyroSumRadS_[0] += axes.gxRadS;
     gyroSumRadS_[1] += axes.gyRadS;
     gyroSumRadS_[2] += axes.gzRadS;
+    gyroSumSqRadS_[0] += axes.gxRadS * axes.gxRadS;
+    gyroSumSqRadS_[1] += axes.gyRadS * axes.gyRadS;
+    gyroSumSqRadS_[2] += axes.gzRadS * axes.gzRadS;
     calibrationElapsedS_ += dt;
     ++calibrationSamples_;
     if (calibrationElapsedS_ + 1e-4f < config_.startupDurationS || !calibrationSamples_)
         return false;
 
+    if ((float)calibrationSamples_ < config_.startupDurationS * 25.0f) {
+        resetCalibration();
+        return false;
+    }
     const float inverseSamples = 1.0f / (float)calibrationSamples_;
+    float gyroVariance = 0;
+    float gyroMeanSquared = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        const float mean = gyroSumRadS_[i] * inverseSamples;
+        gyroMeanSquared += mean * mean;
+        gyroVariance += fmaxf(0.0f, gyroSumSqRadS_[i] * inverseSamples - mean * mean);
+    }
+    const float limitSquared = STARTUP_GYRO_LIMIT_RAD_S * STARTUP_GYRO_LIMIT_RAD_S;
+    if (gyroVariance >= limitSquared || gyroMeanSquared >= limitSquared) {
+        resetCalibration();
+        return false;
+    }
     const float ax = accelSumG_[0] * inverseSamples;
     const float ay = accelSumG_[1] * inverseSamples;
     const float az = accelSumG_[2] * inverseSamples;

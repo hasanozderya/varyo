@@ -13,7 +13,7 @@ constexpr float KF_ACCEL_VAR = 0.16f;               // Ölçülen optimal aralı
 constexpr float KF_ACCEL_BIAS_VAR = 1.0e-4f;        // Uzun termiklerde ivme bias kaymasını önler
 constexpr float KF_BARO_VAR = 0.60f;                // Statik & dinamik testlerde doğrulanan değer
 constexpr float KF_ADAPT_FACTOR = 0.5f;
-constexpr float KF_BIAS_LIMIT_MPS2 = 0.15f;         // 0.25 -> 0.15: Kestirilen gerçek bias ±0.01 m/s²
+constexpr float KF_BIAS_LIMIT_MPS2 = 0.025f;         // 0.25 -> 0.15: Kestirilen gerçek bias ±0.01 m/s²
 
 constexpr float CLIMB_DEADBAND_MPS = 0.14f;         // Android'den ayarlanabilen varsayılan bip eşiği
 constexpr float CLIMB_MAX_MPS = 5.0f;
